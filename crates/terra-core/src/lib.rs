@@ -22,6 +22,7 @@
 //!
 //! Units are metres and years throughout.
 
+pub mod flexure;
 pub mod flow;
 pub mod lava;
 pub mod model;

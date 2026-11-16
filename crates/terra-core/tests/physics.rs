@@ -184,6 +184,7 @@ fn scenarios_run_and_stay_finite() {
 fn isostatic_rebound_tracks_mean_erosion() {
     let mut model = Scenario::Escarpment.build(64, 64, 5);
     model.params.isostasy = 0.8;
+    model.params.elastic_thickness = f64::INFINITY;
     let land: Vec<usize> = (0..model.grid.len()).filter(|&i| !model.base_level[i]).collect();
     let mut expected = 0.0;
     for _ in 0..100 {
@@ -332,6 +333,7 @@ fn lakes_trap_sediment_until_they_are_full() {
 fn inland_outlets_float_and_wear_down_while_the_sea_stays_put() {
     let mut model = Scenario::Escarpment.build(64, 64, 5);
     model.params.isostasy = 0.8;
+    model.params.elastic_thickness = f64::INFINITY;
     model.params.inland_lowering = 4.0e-6;
     let coast = model.grid.idx(63, 30);
     let inland = model.grid.idx(0, 30);
@@ -673,8 +675,8 @@ fn eruptions_build_lava_beds_and_conserve_volume() {
     assert_eq!(model.strat.dykes.len(), episode.fissures.len());
 }
 
-/// New lava weighs the plate down: with nothing eroding, the rock sinks by
-/// the compensation factor times the mean thickness of lava added.
+/// New lava weighs the plate down: with nothing eroding, a rigid plate sinks
+/// by the compensation factor times the mean thickness of lava added.
 #[test]
 fn the_plate_sinks_under_the_weight_of_lava() {
     let mut model = Scenario::LavaPlateau.build(64, 64, 4);
@@ -682,6 +684,7 @@ fn the_plate_sinks_under_the_weight_of_lava() {
     model.params.diffusivity = 0.0;
     model.params.inland_lowering = 0.0;
     model.params.isostasy = 0.8;
+    model.params.elastic_thickness = f64::INFINITY;
     let mut loaded = 0.0;
     let mut last = 0.0;
     for _ in 0..100 {
@@ -739,4 +742,62 @@ fn a_hard_dyke_weathers_out_as_a_ridge() {
         "the dyke stands above its surroundings at only {higher} of {} cells",
         on_dyke.len()
     );
+}
+/// With a plate that bends, the land rises most where most rock has been
+/// removed. On the escarpment that is the coastal side, which tilts the
+/// plateau up toward its rim, while the total response stays what a rigid
+/// plate would give.
+#[test]
+fn a_bending_plate_lifts_the_eroding_margin_most() {
+    let mut model = Scenario::Escarpment.build(128, 128, 2);
+    assert!(model.params.elastic_thickness.is_finite(), "the scenario should use a bending plate");
+    // The map is 51 km across. A plate has to be thin to bend much over
+    // that distance, so use 5 km, which spreads a load over about 12 km.
+    model.params.elastic_thickness = 5_000.0;
+    for _ in 0..300 {
+        model.step();
+    }
+    let n = model.grid.nx;
+    let band = |from: usize, to: usize| -> f64 {
+        let cells: Vec<usize> = (0..model.grid.len()).filter(|i| (from..to).contains(&(i % n))).collect();
+        cells.iter().map(|&i| model.rebound[i]).sum::<f64>() / cells.len() as f64
+    };
+    let (inland, coastal) = (band(0, n / 5), band(n * 4 / 5, n));
+    assert!(inland > 0.0 && coastal > 0.0);
+    assert!(coastal > 1.5 * inland, "coastal {coastal:e} vs inland {inland:e}");
+
+    // Bending redistributes the response; it does not add to it.
+    let land: Vec<usize> = (0..model.grid.len()).filter(|&i| !model.base_level[i]).collect();
+    let eroded = land.iter().map(|&i| model.erosion_rate[i]).sum::<f64>() / land.len() as f64;
+    assert!(
+        (model.rebound_rate / (model.params.isostasy * eroded) - 1.0).abs() < 2.0e-2,
+        "mean response {:e} vs rigid {:e}",
+        model.rebound_rate,
+        model.params.isostasy * eroded
+    );
+}
+
+/// Under a pile of lava a bending plate sinks most where the pile is
+/// thickest, and its thin margin sinks least.
+#[test]
+fn a_bending_plate_sinks_most_under_the_thickest_lava() {
+    let mut model = Scenario::LavaPlateau.build(96, 96, 4);
+    model.params.k_scale = 0.0;
+    model.params.diffusivity = 0.0;
+    model.params.inland_lowering = 0.0;
+    // A thin plate, so that it bends appreciably across a 38 km map.
+    model.params.elastic_thickness = 5_000.0;
+    for _ in 0..150 {
+        model.step();
+    }
+    let n = model.grid.len();
+    let thickest = (0..n).max_by(|&a, &b| model.cover.total(a).total_cmp(&model.cover.total(b))).unwrap();
+    let thinnest = (0..n)
+        .filter(|&i| !model.base_level[i])
+        .min_by(|&a, &b| model.cover.total(a).total_cmp(&model.cover.total(b)))
+        .unwrap();
+    assert!(model.cover.total(thickest) > model.cover.total(thinnest) + 300.0);
+    let (deep, shallow) = (model.rock_uplift[thickest], model.rock_uplift[thinnest]);
+    assert!(deep < 0.0 && shallow < 0.0, "the whole plate sinks: {deep} and {shallow}");
+    assert!(deep < shallow - 50.0, "under thick lava {deep} m, under thin {shallow} m");
 }

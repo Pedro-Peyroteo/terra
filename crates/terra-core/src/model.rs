@@ -1,5 +1,6 @@
 //! The landscape model: state, parameters and the time step.
 
+use crate::flexure::Flexure;
 use crate::flow::{Flow, Routing};
 use crate::lava::Volcanism;
 use crate::strat::{Cover, Dyke, Stratigraphy};
@@ -41,11 +42,16 @@ pub struct Params {
     pub uplift_rate: f64,
     /// Effective runoff multiplier on drainage area (1 = reference climate).
     pub runoff: f64,
-    /// Isostatic compensation, 0 to 1: the fraction of the mean eroded
-    /// thickness that is restored by uniform rock uplift, as if the region
-    /// floated on the mantle as one rigid plate. Crust over mantle gives about
-    /// 0.8 (density ratio 2700/3300); 0 turns rebound off.
+    /// Isostatic compensation, 0 to 1: the fraction of a broad load that the
+    /// mantle makes good, by raising the land where rock is eroded and
+    /// sinking it where lava or sediment is added. Crust over mantle gives
+    /// about 0.8 (density ratio 2700/3300); 0 turns it off.
     pub isostasy: f64,
+    /// Elastic thickness of the lithosphere, m: how strongly the plate
+    /// resists bending, and so how widely it spreads its answer to a load
+    /// (see [`crate::flexure`]). Infinite means a rigid plate that rises and
+    /// sinks as one; 0 means every place answers on its own.
+    pub elastic_thickness: f64,
     /// Rate at which inland base-level cells are lowered, m/yr: the assumed
     /// erosion rate of the continental interior beyond the map edge.
     pub inland_lowering: f64,
@@ -75,6 +81,7 @@ impl Default for Params {
             uplift_rate: 0.0,
             runoff: 1.0,
             isostasy: 0.0,
+            elastic_thickness: f64::INFINITY,
             inland_lowering: 0.0,
             deposition: 0.0,
             multiple_flow: false,
@@ -100,6 +107,10 @@ pub struct Stats {
     pub sediment_export: f64,
     /// Sweeps the sediment solver needed in the last step.
     pub solver_passes: usize,
+    /// Slowest and fastest vertical motion of the plate from isostasy over
+    /// the map, m/yr (negative is sinking).
+    pub rebound_min: f64,
+    pub rebound_max: f64,
     /// Lava erupted so far, cubic metres.
     pub lava_erupted: f64,
     /// Whether lava erupted during the last step.
@@ -195,8 +206,10 @@ pub struct Model {
     pub erosion_rate: Vec<f64>,
     /// Flow routing from the last step.
     pub flow: Flow,
-    /// Rock uplift rate from isostatic rebound, m/yr, set by the erosion of
-    /// the previous step.
+    /// Rock uplift rate from isostasy at each cell, m/yr, set by the erosion
+    /// and loading of the previous step. Negative where the plate is sinking.
+    pub rebound: Vec<f64>,
+    /// The mean of `rebound` over the map, m/yr.
     pub rebound_rate: f64,
     /// Sediment carried out of each cell by rivers over the last step, cubic
     /// metres per year. At an outlet this is what leaves the map.
@@ -211,6 +224,9 @@ pub struct Model {
     /// For each cell, the material of the dyke cutting it, or `NO_INTRUSION`.
     intrusion: Vec<u8>,
     lava_gain: Vec<f64>,
+    flexure: Flexure,
+    /// Rate at which rock was removed from each cell in the last step, m/yr.
+    unloading: Vec<f64>,
     /// Surface after uplift, before this step's erosion.
     scratch: Vec<f64>,
     before_creep: Vec<f64>,
@@ -255,6 +271,7 @@ impl Model {
             material: vec![0; n],
             erosion_rate: vec![0.0; n],
             flow: Flow::new(n),
+            rebound: vec![0.0; n],
             rebound_rate: 0.0,
             sediment_flux: vec![0.0; n],
             solver_passes: 0,
@@ -262,6 +279,8 @@ impl Model {
             lava_added: 0.0,
             intrusion: vec![NO_INTRUSION; n],
             lava_gain: vec![0.0; n],
+            flexure: Flexure::new(&grid),
+            unloading: vec![0.0; n],
             scratch: vec![0.0; n],
             before_creep: vec![0.0; n],
             power: vec![0.0; n],
@@ -312,11 +331,11 @@ impl Model {
     fn erupt(&mut self, dt: f64) -> f64 {
         let Some(mut episode) = self.volcanism.take() else { return 0.0 };
         let Grid { nx, ny, dx } = self.grid;
+        self.lava_gain.fill(0.0);
         let due = episode.rate * self.params.eruption_scale * episode.overlap(self.time, dt);
         let mut added = 0.0;
         if due > 0.0 && !episode.fissures.is_empty() {
             episode.pending += due;
-            self.lava_gain.fill(0.0);
             while episode.pending >= episode.flow_volume {
                 episode.pending -= episode.flow_volume;
                 let which = (episode.random() * episode.fissures.len() as f64) as usize;
@@ -456,20 +475,38 @@ impl Model {
         // The plate rises as erosion unloads it and sinks under the weight of
         // new lava. It responds to what happens on the land itself, not to
         // the rock carried out through the fixed boundary cells.
-        let (mut eroded, mut land) = (0.0, 0usize);
+        let (mut total, mut land) = (0.0, 0usize);
         for i in 0..n_cells {
             self.erosion_rate[i] = if self.base_level[i] {
                 // Rock rising faster than the outlet itself is removed there.
                 self.uplift_at(i) - self.outlet_rise(i)
             } else {
                 let rate = (self.scratch[i] - self.z[i]) / dt;
-                eroded += rate;
+                self.unloading[i] = rate - self.lava_gain[i] / dt;
+                total += self.unloading[i];
                 land += 1;
                 rate
             };
         }
-        let unloading = eroded / land.max(1) as f64 - self.lava_added / dt;
-        self.rebound_rate = self.params.isostasy.clamp(0.0, 1.0) * unloading;
+        // The land beyond the map is taken to be, on average, like the map.
+        let mean = total / land.max(1) as f64;
+        for i in 0..n_cells {
+            if self.base_level[i] {
+                self.unloading[i] = mean;
+            }
+        }
+        let factor = self.params.isostasy.clamp(0.0, 1.0);
+        let te = self.params.elastic_thickness;
+        if te.is_infinite() || factor == 0.0 {
+            self.rebound.fill(factor * mean);
+            self.rebound_rate = factor * mean;
+        } else {
+            self.flexure.respond(&self.grid, te, &self.unloading, &mut self.rebound);
+            for rate in &mut self.rebound {
+                *rate *= factor;
+            }
+            self.rebound_rate = self.rebound.iter().sum::<f64>() / n_cells as f64;
+        }
         self.update_surface();
         self.time += dt;
     }
@@ -481,7 +518,7 @@ impl Model {
     #[inline]
     fn outlet_rise(&self, i: usize) -> f64 {
         if self.z[i] > SEA_LEVEL {
-            self.rebound_rate - self.params.inland_lowering
+            self.rebound[i] - self.params.inland_lowering
         } else {
             0.0
         }
@@ -490,7 +527,7 @@ impl Model {
     /// Total rock uplift rate at a cell, m/yr: tectonic plus isostatic.
     #[inline]
     fn uplift_at(&self, i: usize) -> f64 {
-        self.uplift_pattern[i] * self.params.uplift_rate + self.rebound_rate
+        self.uplift_pattern[i] * self.params.uplift_rate + self.rebound[i]
     }
 
     /// River erosion and deposition (Davy & Lague 2009, in the implicit form
@@ -786,6 +823,8 @@ impl Model {
         }
         s.lake_fraction = lakes as f64 / n;
         s.solver_passes = self.solver_passes;
+        s.rebound_min = self.rebound.iter().copied().fold(f64::INFINITY, f64::min);
+        s.rebound_max = self.rebound.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         s.lava_erupted = self.volcanism.as_ref().map_or(0.0, |v| v.erupted);
         s.erupting = self.lava_added > 0.0;
         s

@@ -218,6 +218,16 @@ impl Panel {
             changed |= slider(ui, &mut p.eruption_scale, 0.0..=3.0, false, "Eruption rate x");
         }
         changed |= slider(ui, &mut p.isostasy, 0.0..=1.0, false, "Isostatic rebound");
+        let mut rigid = p.elastic_thickness.is_infinite();
+        if ui.checkbox(&mut rigid, "Rigid plate (rises and sinks as one)").changed() {
+            p.elastic_thickness = if rigid { f64::INFINITY } else { 25_000.0 };
+            changed = true;
+        }
+        if !rigid {
+            let mut km = p.elastic_thickness / 1000.0;
+            changed |= slider(ui, &mut km, 0.0..=100.0, false, "Plate thickness (km)");
+            p.elastic_thickness = km * 1000.0;
+        }
         let mut inland = p.inland_lowering * 1.0e6;
         changed |= slider(ui, &mut inland, 0.0..=20.0, false, "Interior lowering (m/Myr)");
         p.inland_lowering = inland / 1.0e6;
@@ -287,6 +297,13 @@ impl Panel {
             ui.end_row();
             ui.label("Mean erosion");
             ui.label(format!("{:.1} m/Myr", s.mean_erosion_rate * 1.0e6));
+            ui.end_row();
+            ui.label("Plate motion");
+            ui.label(format!(
+                "{:+.1} to {:+.1} m/Myr",
+                s.rebound_min * 1.0e6,
+                s.rebound_max * 1.0e6
+            ));
             ui.end_row();
             ui.label("Sediment cover");
             ui.label(format!("{:.2} m on average", s.mean_cover));

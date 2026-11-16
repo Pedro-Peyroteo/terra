@@ -147,6 +147,8 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         diffusivity: 0.01,
         uplift_rate: 0.0,
         isostasy: 0.8,
+        // A plate of moderate strength, as at a rifted continental margin.
+        elastic_thickness: 25_000.0,
         // Measured erosion rates on old continental interiors are a few
         // metres per million years.
         inland_lowering: 3.0e-6,
@@ -205,6 +207,8 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         dt: 25_000.0,
         diffusivity: 0.01,
         isostasy: 0.8,
+        // A plate of moderate strength, as at a rifted continental margin.
+        elastic_thickness: 25_000.0,
         inland_lowering: 3.0e-6,
         deposition: 1.0,
         multiple_flow: true,

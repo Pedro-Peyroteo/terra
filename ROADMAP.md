@@ -44,15 +44,42 @@ against known solutions.
   below the lake's water level, and the sediment solver needed one sweep per
   lake cell along a flow path.
 
+- **Slice 5: bending lithosphere.** Isostasy now treats the lithosphere as a
+  thin elastic plate of a chosen elastic thickness: each wavelength of a
+  load is compensated by the fraction `1 / (1 + (alpha k)^4)`, so broad loads
+  are fully compensated and narrow ones are held up by the plate. It answers
+  erosion (uplift) and lava (subsidence) alike. Checked against that
+  analytic fraction wave by wave. A rigid plate and a strengthless one are
+  the two ends of the same control.
+
 ## Slices
 
-5. **Bending lithosphere.** Thin elastic plate flexure in place of rigid-plate
-   rebound, including the load of lava and sediment.
 6. **Climate.** Rain shadow from mountains (linear orographic model, Smith &
    Barstad 2004); storm statistics with an erosion threshold; later, ice and
    sea-level change.
 7. **Validation.** Load real elevation data and compare slope-area scaling and
    elevation distributions, to calibrate rock resistance instead of guessing.
+
+## Later passes
+
+Agreed to come after the numbered slices.
+
+- **Accuracy pass.** Things the model gets wrong or leaves out that change
+  its results:
+  - Rifting: faults, and a sea that floods land lowered below sea level, so
+    the lava plateau can break up and become the escarpment's starting point
+    instead of the two being separate scenarios.
+  - Lava that cools: flow reach set by cooling and effusion rate rather than
+    by a volume chosen to suit the map.
+  - Rock that varies from place to place, and a hillslope length (both
+    described in the backlog below), which set valley spacing.
+  - Offshore deposition, and different densities for rock, lava and sediment.
+- **Feature pass: customisable starting conditions.** Choose the starting
+  surface, rock layers, map edges, fissures and timings in the viewer rather
+  than only picking a built-in scenario.
+- **Display pass.** Dykes that stand out from the basalt they cut; a view of
+  thin surface deposits (currently hidden below 5 m); the terrain polishing
+  described in the backlog.
 
 ## Backlog
 
@@ -86,9 +113,22 @@ against known solutions.
 - The lava plateau and the escarpment are still separate scenarios. Joining
   them needs the continent to rift, which needs faulting and a sea that can
   flood newly lowered land (backlog).
-- With a rigid plate, the weight of the lava pile sinks the whole map evenly,
-  including its thin southern margin, which ends up several hundred metres
-  lower than it started. Slice 5 addresses this.
+- How much the plate bends depends on its thickness against the size of the
+  map: a 25 km plate spreads a load over a wavelength of about 260 km, and
+  the maps are 50 to 200 km across. Measured on the default 256 x 256 grid
+  (102 km) with the scenarios' 25 km plate:
+  - Escarpment at 75 Myr: rock uplift of 529 m far inland, 710 m mid-map and
+    910 m near the coast, against 637 m everywhere for a rigid plate. The
+    plateau tilts up toward its rim and the summit stands 114 m higher.
+  - Lava plateau at 4 Myr: the plate sinks 886 m in the north, 820 m
+    mid-map and 742 m at the thin southern margin, against 805 m everywhere.
+    The margin therefore still ends up low (137 m, against 115 m rigid); a
+    10 km plate leaves it at 333 m.
+- The map is extended by mirror images of itself when solving for bending.
+  That stands in for unknown surroundings, and is least true at a coast,
+  where the real neighbour is an ocean basin collecting sediment.
+- One density ratio is used for every load. Mantle density, Young's modulus
+  and Poisson's ratio are fixed constants.
 - Dykes are real but hard to see in the lava plateau: they are the same
   colour family as the basalt they cut and are buried by later flows.
 - Sediment that reaches the sea or an inland map edge leaves the model. There
