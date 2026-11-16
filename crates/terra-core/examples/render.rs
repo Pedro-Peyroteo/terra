@@ -1,7 +1,7 @@
 //! Run a scenario headless and write shaded-relief PNG snapshots.
 //!
 //! ```text
-//! cargo run --release -p terra-core --example render -- escarpment 512 3000 6
+//! cargo run --release -p terra-core --example render -- escarpment 512 3000 6 [flow]
 //!                                                       scenario  size steps frames
 //! ```
 
@@ -24,7 +24,20 @@ fn main() {
 
     std::fs::create_dir_all("out").expect("create out/");
     let mut model = scenario.build(size, size, 1);
-    let tag = args.first().cloned().unwrap_or_else(|| "escarpment".into());
+    // Optional fifth argument: "single" for single-direction flow, or the
+    // exponent for shared flow. Default: whatever the scenario sets.
+    match args.get(4).map(String::as_str) {
+        None => {}
+        Some("single") => model.params.multiple_flow = false,
+        Some(exponent) => {
+            model.params.multiple_flow = true;
+            model.params.flow_exponent = exponent.parse().expect("flow exponent");
+        }
+    }
+    let mut tag = args.first().cloned().unwrap_or_else(|| "escarpment".into());
+    if let Some(flow) = args.get(4) {
+        tag = format!("{tag}_{flow}");
+    }
     write_png(&model, &format!("out/{tag}_0.png"));
 
     let started = Instant::now();

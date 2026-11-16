@@ -25,11 +25,16 @@ against known solutions.
   steepen by `1 + G`) and for exact mass balance. The mountain belt gained
   lowland forelands, where rivers now build alluvial plains.
 
+- **Slice 3: flow routing.** Water and sediment can be shared between all
+  lower neighbours in proportion to a power of slope (Freeman 1991; Quinn et
+  al. 1991), and the river law then uses the flow-weighted mean slope over
+  those links. On a cone, where the exact answer is known, single-direction
+  routing leaves a 40-fold spread in drainage area around a ring; shared flow
+  brings it within about 10%. The solver's update is checked exactly, cell
+  by cell, in this mode.
+
 ## Slices
 
-3. **Flow routing.** Split water between all downhill neighbours when
-   accumulating drainage area, to remove the parallel-river artefact of
-   single-direction routing.
 4. **Volcanism.** Lava flows from vents and fissures that pond and freeze into
    new hard beds; dykes and sills as resistant intrusions; a pre-lava start for
    the escarpment scenario.
@@ -43,6 +48,18 @@ against known solutions.
 
 ## Backlog
 
+- **Polishing pass on how terrain looks.** Mountains currently read as sharp,
+  unnatural spikes. Likely causes, to be confirmed: nothing limits how steep a
+  slope can get (see landslides below); rivers are assumed to start at every
+  cell, so ridges are one cell wide; the default 5x vertical exaggeration; and
+  flat per-vertex shading with no smoothing or atmosphere.
+- **Rock that varies from place to place.** Real rock is jointed and patchy,
+  and that is much of what steers real rivers. A spatially correlated
+  variation in erodibility within each material would break up the parallel
+  valleys on uniform slopes.
+- **A hillslope length.** Rivers are assumed to begin at every cell. A
+  threshold drainage area for channels, with hillslope processes above it,
+  would set valley spacing physically.
 - Cliff collapse and landslides above a threshold slope.
 - Faults and lateral tectonic motion.
 - Painting uplift and rock with the mouse.
@@ -62,8 +79,14 @@ against known solutions.
 - When a river meets sediment and rock in one step, incoming sediment is
   re-eroded at the erodibility of whatever is at the top of the column, as in
   the published scheme.
-- The coastal plain grows straight parallel rivers (slice 3).
+- The escarpment's coastal plain now grows branching river networks rather
+  than straight parallel rivers, clearly so on a 512 x 512 grid. A finer
+  grain of parallel valleys, one or two cells apart, remains and shows most
+  on small grids. That part is structural rather than a routing artefact:
+  nothing in the model sets a valley spacing wider than one cell, and the
+  rock is perfectly uniform. Candidate fixes are in the backlog (rock
+  heterogeneity, a hillslope length).
 - The mountain-belt scenario has had less scrutiny than the escarpment one.
-- Speed: with river sediment on, a step takes about 20 ms at 256 x 256 and
-  about 120 ms at 512 x 512 (6 to 8 solver sweeps). Before slice 1 it was
-  42 ms at 512 x 512. Not yet optimised or parallelised.
+- Speed: with river sediment and shared flow on, a step takes about 40 ms at
+  256 x 256 (25 ms with single-direction flow), in 5 to 6 solver sweeps.
+  Before slice 1 a step at 512 x 512 took 42 ms. Not parallelised.

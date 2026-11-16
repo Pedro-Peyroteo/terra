@@ -1,6 +1,6 @@
 //! The landscape model: state, parameters and the time step.
 
-use crate::flow::Flow;
+use crate::flow::{Flow, Routing};
 use crate::strat::{Cover, Stratigraphy};
 use crate::{Grid, A0};
 
@@ -16,7 +16,7 @@ const MAX_BED_PASSES: usize = 8;
 
 /// The sediment solver stops when no cell moved more than this between two
 /// sweeps (metres), or after `MAX_SEDIMENT_PASSES` sweeps.
-const SEDIMENT_TOLERANCE: f64 = 1.0e-4;
+const SEDIMENT_TOLERANCE: f64 = 1.0e-3;
 const MAX_SEDIMENT_PASSES: usize = 60;
 
 /// Process parameters. All may be changed between steps.
@@ -48,6 +48,12 @@ pub struct Params {
     /// (dimensionless). 0 means rivers never deposit (detachment-limited);
     /// around 1 is typical; larger values approach transport-limited rivers.
     pub deposition: f64,
+    /// Share each cell's flow between all its lower neighbours instead of
+    /// sending it all to the steepest one.
+    pub multiple_flow: bool,
+    /// With `multiple_flow`, shares go as `slope^flow_exponent`: 1 spreads
+    /// flow widely, larger values concentrate it toward the steepest path.
+    pub flow_exponent: f64,
 }
 
 impl Default for Params {
@@ -63,6 +69,8 @@ impl Default for Params {
             isostasy: 0.0,
             inland_lowering: 0.0,
             deposition: 0.0,
+            multiple_flow: false,
+            flow_exponent: 1.0,
         }
     }
 }
@@ -97,8 +105,10 @@ enum NodeKind {
 /// One cell as the river solver sees it.
 #[derive(Clone, Copy)]
 struct RiverNode {
-    /// Place of the receiver in the drainage order (its own, for an outlet).
-    receiver: u32,
+    /// This cell's downhill links: a run of `drops` entries in the solver's
+    /// link list starting at `first_drop`. None for an outlet.
+    first_drop: u32,
+    drops: u8,
     kind: NodeKind,
     /// Surface after uplift, before this step's erosion, m.
     top: f64,
@@ -118,8 +128,18 @@ struct RiverNode {
     rate_below: f64,
     /// Deposition coefficient times cell area over drainage area.
     gain: f64,
-    /// Distance to the receiver, m.
-    len: f64,
+}
+
+/// One downhill link as the river solver sees it.
+#[derive(Clone, Copy)]
+struct Drop {
+    /// Place of the lower neighbour in the drainage order.
+    to: u32,
+    /// Share of the cell's water and sediment taking this link.
+    share: f64,
+    /// `share / length^n`: this link's contribution to the erosion rate per
+    /// unit of `(height difference)^n`.
+    pull: f64,
 }
 
 pub struct Model {
@@ -164,9 +184,12 @@ pub struct Model {
     power: Vec<f64>,
     /// Each cell's place in the drainage order.
     position: Vec<u32>,
-    /// The cells in drainage order, as the river solver sees them.
+    /// The cells in drainage order, as the river solver sees them, and
+    /// their downhill links.
     nodes: Vec<RiverNode>,
-    /// Net lowering summed over each cell's upstream cells, m.
+    drops: Vec<Drop>,
+    /// Net lowering summed over each cell's upstream cells, m, from the last
+    /// step.
     inflow: Vec<f64>,
 }
 
@@ -206,17 +229,18 @@ impl Model {
             power: vec![0.0; n],
             position: vec![0; n],
             nodes: Vec::with_capacity(n),
+            drops: Vec::with_capacity(2 * n),
             inflow: vec![0.0; n],
         };
         model.update_surface();
-        model.flow.route(&model.grid, &model.z, &model.base_level, model.params.runoff);
+        model.route();
         model
     }
 
     /// Fill every closed depression to its spill level with sediment, as an
     /// old land surface with integrated drainage would have done long ago.
     pub fn fill_depressions(&mut self) {
-        self.flow.route(&self.grid, &self.z, &self.base_level, self.params.runoff);
+        self.route();
         for i in 0..self.z.len() {
             let depth = self.flow.filled[i] - self.z[i];
             if depth > 0.0 && !self.base_level[i] {
@@ -225,7 +249,17 @@ impl Model {
             }
         }
         self.update_surface();
-        self.flow.route(&self.grid, &self.z, &self.base_level, self.params.runoff);
+        self.route();
+    }
+
+    /// Route flow over the current surface.
+    fn route(&mut self) {
+        let routing = if self.params.multiple_flow {
+            Routing::Multiple { exponent: self.params.flow_exponent }
+        } else {
+            Routing::Steepest
+        };
+        self.flow.route(&self.grid, &self.z, &self.base_level, self.params.runoff, routing);
     }
 
     /// Advance the model by `params.dt` years.
@@ -246,7 +280,7 @@ impl Model {
             self.scratch[i] = self.z[i];
         }
 
-        self.flow.route(&self.grid, &self.z, &self.base_level, self.params.runoff);
+        self.route();
         self.rivers(dt);
         self.before_creep.copy_from_slice(&self.z);
         diffuse(
@@ -315,48 +349,62 @@ impl Model {
     /// ```
     ///
     /// where `Qs` is the sediment flux arriving from upstream, itself the sum
-    /// of everything eroded up there minus everything laid back down. Each
-    /// cell's new elevation depends on its receiver's (solved from the outlets
-    /// upstream) and on the sediment coming down to it (summed from the
-    /// headwaters downstream), so the two sweeps are repeated until the
-    /// surface stops changing. With `G = 0` one sweep is exact and sediment
-    /// leaves the model as soon as it is eroded.
+    /// of everything eroded up there minus everything laid back down. Where a
+    /// cell's flow is shared between several lower neighbours, `S^n` is the
+    /// flow-weighted mean over them and sediment is shared like the water.
+    ///
+    /// Each cell's new elevation depends on the cells below it (solved from
+    /// the outlets upstream) and on the sediment coming down to it (summed
+    /// from the headwaters downstream), so the two sweeps are repeated until
+    /// the surface stops changing. With `G = 0` one sweep is exact and
+    /// sediment leaves the model as soon as it is eroded.
     fn rivers(&mut self, dt: f64) {
-        let Params { m, k_scale, deposition, .. } = self.params;
+        let Params { m, n, k_scale, deposition, .. } = self.params;
+        let Grid { nx, dx, .. } = self.grid;
         let cells = self.z.len();
-        let cell_area = self.grid.dx * self.grid.dx;
+        let cell_area = dx * dx;
         let transport = deposition > 0.0;
 
         // Lay the cells out in drainage order, each with everything a sweep
         // needs, so the sweeps run through memory in sequence. Most cells
-        // never cut through the unit at the top of their column in a step;
-        // its rate and thickness are enough to tell, and to skip the walk.
-        let Grid { nx, dx, .. } = self.grid;
-        let n = self.params.n;
+        // never cut through the top two units of their column in a step;
+        // those units' rates and thicknesses are enough to tell, and to skip
+        // the walk down the column.
         let count = self.flow.stack.len();
         for k in 0..count {
             self.position[self.flow.stack[k] as usize] = k as u32;
         }
         self.nodes.clear();
+        self.drops.clear();
         for k in 0..count {
             let i = self.flow.stack[k] as usize;
-            let r = self.flow.receiver[i] as usize;
             let top = self.scratch[i];
             self.power[i] = k_scale * (self.flow.area[i] / A0).powf(m);
             let mut node = RiverNode {
-                receiver: self.position[r],
+                first_drop: self.drops.len() as u32,
+                drops: 0,
                 kind: NodeKind::Fixed,
                 top,
                 z: top,
-                inflow: 0.0,
+                // Sediment loads change slowly from one step to the next, so
+                // the last step's answer is a good first guess and saves
+                // most of the sweeps.
+                inflow: if transport { self.inflow[i] } else { 0.0 },
                 cap: 0.0,
                 rate: 0.0,
                 cap_below: 0.0,
                 rate_below: 0.0,
                 gain: 0.0,
-                len: self.flow.dist[i],
             };
-            if r != i && !self.base_level[i] {
+            if !self.flow.outlet[i] && !self.base_level[i] {
+                for link in self.flow.links(i) {
+                    self.drops.push(Drop {
+                        to: self.position[link.to as usize],
+                        share: link.weight,
+                        pull: link.weight / slope_power(link.len, n),
+                    });
+                }
+                node.drops = self.flow.links(i).len() as u8;
                 if self.flow.lake[i] {
                     node.kind = NodeKind::Lake;
                     node.cap = self.flow.filled[i] - top;
@@ -402,8 +450,8 @@ impl Model {
         for pass in 0..MAX_SEDIMENT_PASSES {
             self.solver_passes += 1;
             let mut worst: f64 = 0.0;
-            // Outlets upstream: each cell sees its receiver's new elevation
-            // and the sediment that reached it in the previous sweep.
+            // Outlets upstream: each cell sees the new elevations of the
+            // cells below it and the sediment that reached it last sweep.
             for k in 0..count {
                 let node = self.nodes[k];
                 let arriving = node.inflow.max(0.0);
@@ -415,36 +463,29 @@ impl Model {
                     // Yuan et al.'s update, rearranged: deposition raises the
                     // level the river starts cutting from and slows the cut.
                     NodeKind::River => {
+                        let mut below = [(0.0, 0.0); 8];
+                        let links = node.drops as usize;
+                        for (slot, drop) in
+                            self.drops[node.first_drop as usize..][..links].iter().enumerate()
+                        {
+                            below[slot] = (self.nodes[drop.to as usize].z, drop.pull);
+                        }
+                        let below = &below[..links];
                         let start = node.top + node.gain * arriving / (1.0 + node.gain);
                         let time = dt / (1.0 + node.gain);
-                        let z_r = self.nodes[node.receiver as usize].z;
-                        // Time the implicit update needs to cut from `from`
-                        // down to `base` at a given rate (see `cut_column`).
-                        let time_to = |from: f64, base: f64, rate: f64| {
-                            if base > z_r && rate > 0.0 {
-                                (from - base) / (rate * slope_power((base - z_r) / node.len, n))
-                            } else {
-                                f64::INFINITY
-                            }
-                        };
                         let base = node.top - node.cap;
-                        let base_below = base - node.cap_below;
-                        if start <= z_r {
-                            // An adverse slope: nothing is eroded.
-                            start
+                        let first = time_to_cut(start, base, node.rate, below, n);
+                        if first >= time {
+                            // The top unit outlasts the step.
+                            solve_incision(start, node.rate * time, below, n)
+                        } else if time_to_cut(base, base - node.cap_below, node.rate_below, below, n)
+                            >= time - first
+                        {
+                            // So does the one beneath it.
+                            solve_incision(base, node.rate_below * (time - first), below, n)
                         } else {
-                            let first = time_to(start, base, node.rate);
-                            if first >= time {
-                                // The top unit outlasts the step.
-                                solve_incision(start, z_r, node.rate * time, node.len, n)
-                            } else if time_to(base, base_below, node.rate_below) >= time - first {
-                                // So does the one beneath it.
-                                let rest = node.rate_below * (time - first);
-                                solve_incision(base, z_r, rest, node.len, n)
-                            } else {
-                                let i = self.flow.stack[k] as usize;
-                                self.cut_column(i, node.top, start, z_r, time)
-                            }
+                            let i = self.flow.stack[k] as usize;
+                            self.cut_column(i, node.top, start, below, time)
                         }
                     }
                 };
@@ -453,15 +494,16 @@ impl Model {
             }
 
             // Headwaters downstream: pass each cell's net lowering, plus what
-            // it received, on to its receiver.
+            // it received, down its links.
             for node in &mut self.nodes {
                 node.inflow = 0.0;
             }
             for k in (0..count).rev() {
                 let node = self.nodes[k];
-                let r = node.receiver as usize;
-                if r != k {
-                    self.nodes[r].inflow += node.inflow + node.top - node.z;
+                let carried = node.inflow + node.top - node.z;
+                for d in node.first_drop as usize..node.first_drop as usize + node.drops as usize {
+                    let drop = self.drops[d];
+                    self.nodes[drop.to as usize].inflow += carried * drop.share;
                 }
             }
             if !transport || (pass > 0 && worst < SEDIMENT_TOLERANCE) {
@@ -491,23 +533,19 @@ impl Model {
     }
 
     /// New elevation of cell `i` after a river has cut for `time` years,
-    /// starting from elevation `start`, toward a receiver at `z_r`. The cell's
-    /// column has its top at `top`; `start` is higher when sediment arrived.
+    /// starting from elevation `start`, toward the cells `below` (each given
+    /// as its elevation and its link's pull). The cell's column has its top
+    /// at `top`; `start` is higher when sediment arrived.
     ///
     /// The river works down through the column. For each bed or layer it asks
     /// how long the implicit scheme needs to reach the bed's base; if that is
     /// within the time left it moves on to what lies beneath, otherwise it
     /// spends the remaining time in this material.
-    fn cut_column(&self, i: usize, top: f64, start: f64, z_r: f64, time: f64) -> f64 {
-        if start <= z_r {
-            // An adverse slope: nothing is eroded.
-            return start;
-        }
+    fn cut_column(&self, i: usize, top: f64, start: f64, below: &[(f64, f64)], time: f64) -> f64 {
         let n = self.params.n;
         let Grid { nx, dx, .. } = self.grid;
         let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
         let power = self.power[i];
-        let len = self.flow.dist[i];
 
         let beds = self.cover.beds(i);
         let mut bed = beds.len();
@@ -525,16 +563,11 @@ impl Model {
             };
             let rate = self.strat.materials[material as usize].erodibility * power;
             let bed_base = bed_top - thickness;
-            // Inverting the implicit update: time to cut from z to bed_base.
-            let time_to_cut = if bed_base > z_r && rate > 0.0 {
-                (z - bed_base) / (rate * slope_power((bed_base - z_r) / len, n))
-            } else {
-                f64::INFINITY
-            };
-            if time_to_cut >= time_left || pass + 1 == MAX_BED_PASSES {
-                return solve_incision(z, z_r, rate * time_left, len, n);
+            let needed = time_to_cut(z, bed_base, rate, below, n);
+            if needed >= time_left || pass + 1 == MAX_BED_PASSES {
+                return solve_incision(z, rate * time_left, below, n);
             }
-            time_left -= time_to_cut;
+            time_left -= needed;
             z = bed_base;
             bed_top = bed_base;
             if bed > 0 {
@@ -594,34 +627,96 @@ impl Model {
     }
 }
 
-/// `slope^n`, skipping the power function in the common linear case.
+/// `x^n`, skipping the power function in the common linear case.
 #[inline]
-fn slope_power(slope: f64, n: f64) -> f64 {
-    if (n - 1.0).abs() < 1.0e-9 {
-        slope
+fn slope_power(x: f64, n: f64) -> f64 {
+    if n == 1.0 {
+        x
     } else {
-        slope.powf(n)
+        x.powf(n)
     }
 }
 
-/// Solve `z - z_old + f ((z - z_r) / len)^n = 0` for the new elevation `z` in
-/// `(z_r, z_old]`: in closed form when `n = 1`, otherwise by Newton's method,
-/// stepping halfway to the receiver whenever an iterate would undershoot it.
-fn solve_incision(z_old: f64, z_r: f64, f: f64, len: f64, n: f64) -> f64 {
-    if (n - 1.0).abs() < 1.0e-9 {
-        let c = f / len;
-        return (z_old + c * z_r) / (1.0 + c);
+/// Erosion rate per unit of erodibility and stream power for a cell at
+/// elevation `z` above the cells `below`: the flow-weighted mean of `slope^n`
+/// over its downhill links. A neighbour at or above `z` contributes nothing.
+#[inline]
+fn pull(z: f64, below: &[(f64, f64)], n: f64) -> f64 {
+    below.iter().map(|&(z_j, pull)| pull * slope_power((z - z_j).max(0.0), n)).sum()
+}
+
+/// Time the implicit update needs to lower a cell from `from` to `base`. This
+/// is the update of `solve_incision` solved for time instead of elevation, so
+/// cutting to a bed's base and then carrying on beneath it is consistent with
+/// cutting in one go. Infinite if the cell cannot get there.
+#[inline]
+fn time_to_cut(from: f64, base: f64, rate: f64, below: &[(f64, f64)], n: f64) -> f64 {
+    let rate = rate * pull(base, below, n);
+    if rate > 0.0 {
+        (from - base) / rate
+    } else {
+        f64::INFINITY
     }
-    let mut z = z_old;
-    for _ in 0..50 {
-        let s = ((z - z_r) / len).max(0.0);
-        let g = z - z_old + f * s.powf(n);
-        let dg = 1.0 + f * n / len * s.powf(n - 1.0);
-        let mut next = z - g / dg;
-        if next <= z_r {
-            next = z_r + 0.5 * (z - z_r);
+}
+
+/// Solve the implicit river update
+///
+/// ```text
+/// z + rate_time * sum_j pull_j * max(z - z_j, 0)^n = start
+/// ```
+///
+/// for the new elevation `z`, given the new elevations `z_j` of the cells
+/// below. The left side rises steadily with `z`, so the root is unique and
+/// lies between the lowest neighbour and `start`.
+fn solve_incision(start: f64, rate_time: f64, below: &[(f64, f64)], n: f64) -> f64 {
+    if rate_time <= 0.0 {
+        return start;
+    }
+    if n == 1.0 {
+        // Piecewise linear. Take the neighbours from the lowest up; each one
+        // that is still below the current answer joins in and pulls the
+        // answer down toward it, never past it.
+        let mut sorted = [(0.0, 0.0); 8];
+        let sorted = &mut sorted[..below.len()];
+        sorted.copy_from_slice(below);
+        sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut numerator, mut denominator, mut z) = (start, 1.0, start);
+        for &(z_j, pull) in sorted.iter() {
+            if z_j >= z {
+                break;
+            }
+            numerator += rate_time * pull * z_j;
+            denominator += rate_time * pull;
+            z = numerator / denominator;
         }
-        let done = (next - z).abs() < 1.0e-9;
+        return z;
+    }
+
+    let lowest = below.iter().map(|b| b.0).fold(f64::INFINITY, f64::min);
+    if lowest >= start {
+        // An adverse slope: nothing is eroded.
+        return start;
+    }
+    // Newton's method, falling back to bisection whenever a step would leave
+    // the bracket.
+    let (mut lo, mut hi, mut z) = (lowest, start, start);
+    for _ in 0..80 {
+        let f = z - start + rate_time * pull(z, below, n);
+        if f > 0.0 {
+            hi = z;
+        } else {
+            lo = z;
+        }
+        let slope: f64 = below
+            .iter()
+            .filter(|b| b.0 < z)
+            .map(|&(z_j, pull)| pull * n * (z - z_j).powf(n - 1.0))
+            .sum();
+        let mut next = z - f / (1.0 + rate_time * slope);
+        if !(next > lo && next < hi) {
+            next = 0.5 * (lo + hi);
+        }
+        let done = (next - z).abs() < 1.0e-10;
         z = next;
         if done {
             break;

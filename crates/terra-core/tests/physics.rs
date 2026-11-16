@@ -1,6 +1,6 @@
 //! Checks of the numerics against results that are known in closed form.
 
-use terra_core::flow::Flow;
+use terra_core::flow::{Flow, Routing};
 use terra_core::model::diffuse;
 use terra_core::{noise, Grid, Model, Params, Scenario, Stratigraphy, A0};
 
@@ -85,7 +85,7 @@ fn every_cell_drains_to_an_outlet_and_area_is_conserved() {
         }
     }
     let mut flow = Flow::new(grid.len());
-    flow.route(&grid, &z, &base, 1.0);
+    flow.route(&grid, &z, &base, 1.0, Routing::Steepest);
 
     assert_eq!(flow.stack.len(), grid.len());
     let mut seen = vec![false; grid.len()];
@@ -115,7 +115,7 @@ fn a_basin_without_outlets_drains_to_its_lowest_cell() {
     let z: Vec<f64> = (0..grid.len()).map(|i| 10.0 + noise::white(i % 16, i / 16, 1)).collect();
     let lowest = (0..z.len()).min_by(|&a, &b| z[a].total_cmp(&z[b])).unwrap();
     let mut flow = Flow::new(grid.len());
-    flow.route(&grid, &z, &vec![false; grid.len()], 1.0);
+    flow.route(&grid, &z, &vec![false; grid.len()], 1.0, Routing::Steepest);
     let outlets: Vec<usize> =
         (0..grid.len()).filter(|&i| flow.receiver[i] as usize == i).collect();
     assert_eq!(outlets, vec![lowest]);
@@ -372,7 +372,13 @@ fn incision_cuts_through_a_thin_bed_within_one_step() {
 
     let mut reference = build(bed);
     let z_old = reference.z[cell];
-    reference.flow.route(&reference.grid, &reference.z, &reference.base_level, 1.0);
+    reference.flow.route(
+        &reference.grid,
+        &reference.z,
+        &reference.base_level,
+        1.0,
+        Routing::Steepest,
+    );
     let c = |k: f64, time: f64| {
         k * (reference.flow.area[cell] / A0).sqrt() * time / reference.flow.dist[cell]
     };
@@ -444,5 +450,168 @@ fn bedrock_never_grows() {
                 model.bedrock_height(i)
             );
         }
+    }
+}
+
+/// Shared flow: every cell's shares sum to one, flow only runs downhill and
+/// toward cells earlier in the drainage order, and no area is lost.
+#[test]
+fn shared_flow_is_downhill_and_conserves_area() {
+    let grid = Grid::new(72, 56, 100.0);
+    let mut z = vec![0.0; grid.len()];
+    let mut base = vec![false; grid.len()];
+    for y in 0..grid.ny {
+        for x in 0..grid.nx {
+            let i = grid.idx(x, y);
+            // A tilted, bumpy surface with a closed hollow in the middle.
+            let (u, v) = (x as f64 / 71.0 - 0.5, y as f64 / 55.0 - 0.5);
+            z[i] = 50.0 + 3.0 * x as f64 - 80.0 * (-(u * u + v * v) * 40.0).exp()
+                + 4.0 * noise::fbm(x as f64 / 9.0, y as f64 / 9.0, 3, 11);
+            base[i] = x == 0;
+        }
+    }
+    let mut flow = Flow::new(grid.len());
+    flow.route(&grid, &z, &base, 1.0, Routing::Multiple { exponent: 1.0 });
+
+    let mut place = vec![0usize; grid.len()];
+    for (k, &i) in flow.stack.iter().enumerate() {
+        place[i as usize] = k;
+    }
+    assert_eq!(flow.stack.len(), grid.len());
+    let mut shared = 0;
+    for i in 0..grid.len() {
+        let links = flow.links(i);
+        if flow.outlet[i] {
+            assert!(links.is_empty());
+            continue;
+        }
+        assert!(!links.is_empty(), "cell {i} drains nowhere");
+        let total: f64 = links.iter().map(|l| l.weight).sum();
+        assert!((total - 1.0).abs() < 1.0e-12, "cell {i}: shares sum to {total}");
+        for link in links {
+            let to = link.to as usize;
+            assert!(flow.filled[to] < flow.filled[i], "flow must run downhill");
+            assert!(place[to] < place[i], "a cell must come after the cells it drains to");
+            assert!(link.weight >= 0.01, "negligible links should have been dropped");
+        }
+        shared += (links.len() > 1) as usize;
+    }
+    assert!(shared > grid.len() / 2, "most cells should split their flow, got {shared}");
+
+    let outlet_area: f64 = (0..grid.len()).filter(|&i| flow.outlet[i]).map(|i| flow.area[i]).sum();
+    let total = grid.len() as f64 * grid.dx * grid.dx;
+    assert!((outlet_area / total - 1.0).abs() < 1.0e-12);
+}
+
+/// On a smooth cone, flow should spread evenly in every direction. Single-
+/// direction routing can only send it along the eight grid directions, which
+/// concentrates area into spokes; shared flow keeps it close to the exact
+/// answer for a cone, `area = pi (R^2 - r^2) * (arc / circumference)`.
+#[test]
+fn shared_flow_spreads_evenly_down_a_cone() {
+    let size = 121;
+    let grid = Grid::new(size, size, 10.0);
+    let centre = (size / 2) as f64;
+    let radius_of = |i: usize| {
+        let (x, y) = ((i % size) as f64 - centre, (i / size) as f64 - centre);
+        (x * x + y * y).sqrt()
+    };
+    let z: Vec<f64> = (0..grid.len()).map(|i| 1000.0 - radius_of(i)).collect();
+    let base: Vec<bool> = (0..grid.len()).map(|i| radius_of(i) > 58.0).collect();
+
+    // Area crossing a ring 40 cells out, as a spread across the ring's cells:
+    // the ratio of the largest to the smallest.
+    let unevenness = |routing: Routing| {
+        let mut flow = Flow::new(grid.len());
+        flow.route(&grid, &z, &base, 1.0, routing);
+        let mut ring: Vec<f64> = (0..grid.len())
+            .filter(|&i| (radius_of(i) - 40.0).abs() < 0.5)
+            .map(|i| flow.area[i])
+            .collect();
+        ring.sort_by(f64::total_cmp);
+        ring[ring.len() - 1] / ring[0]
+    };
+    let single = unevenness(Routing::Steepest);
+    let shared = unevenness(Routing::Multiple { exponent: 1.0 });
+    assert!(single > 10.0, "single-direction flow should form spokes, got {single}");
+    assert!(shared < 1.25, "shared flow should be nearly even, got {shared}");
+}
+
+/// With shared flow the river law uses the flow-weighted mean of `slope^n`
+/// over a cell's downhill links. The implicit update makes that hold exactly
+/// for every cell in every step, steady or not:
+/// `erosion = K (A/A0)^m * sum_j w_j S_j^n`, slopes taken after the step.
+#[test]
+fn shared_flow_erosion_equals_the_weighted_stream_power_every_step() {
+    for slope_exponent in [1.0, 2.0] {
+        let mut model = block(40, slope_exponent, 0.0);
+        model.params.multiple_flow = true;
+        model.params.flow_exponent = 1.5;
+        for _ in 0..300 {
+            model.step();
+        }
+        let Params { m, n, .. } = model.params;
+        let k = model.strat.materials[0].erodibility;
+        let mut split = 0;
+        for i in 0..model.grid.len() {
+            if model.flow.outlet[i] {
+                continue;
+            }
+            let links = model.flow.links(i);
+            let mean_slope: f64 = links
+                .iter()
+                .map(|l| {
+                    let drop = (model.z[i] - model.z[l.to as usize]).max(0.0);
+                    l.weight * (drop / l.len).powf(n)
+                })
+                .sum();
+            let predicted = k * (model.flow.area[i] / A0).powf(m) * mean_slope;
+            let rate = model.erosion_rate[i];
+            assert!(
+                (rate - predicted).abs() < 1.0e-9 * predicted.max(1.0e-6),
+                "n={n} cell {i}: eroded at {rate:e}, stream power gives {predicted:e}"
+            );
+            split += (links.len() > 1) as usize;
+        }
+        assert!(split > 500, "the test should exercise split flow, got {split} cells");
+    }
+}
+
+/// Given time, a landscape with shared flow and deposition settles to the
+/// same balance as before: every cell erodes at the uplift rate, and its
+/// weighted slope is `(1 + G) U / K * (A/A0)^-m`. The drainage network keeps
+/// adjusting for a long while, so the match is looser than for single flow.
+#[test]
+fn steady_state_with_shared_flow_and_deposition() {
+    let deposition = 1.0;
+    let mut model = block(32, 1.0, 0.0);
+    model.params.multiple_flow = true;
+    model.params.flow_exponent = 1.5;
+    model.params.deposition = deposition;
+    for _ in 0..16_000 {
+        model.step();
+    }
+    let Params { m, uplift_rate, .. } = model.params;
+    let k = model.strat.materials[0].erodibility;
+    for i in 0..model.grid.len() {
+        if model.flow.outlet[i] {
+            continue;
+        }
+        let rate = model.erosion_rate[i];
+        assert!(
+            (rate / uplift_rate - 1.0).abs() < 2.0e-2,
+            "cell {i}: erosion {rate:e} vs uplift {uplift_rate:e}"
+        );
+        let mean_slope: f64 = model
+            .flow
+            .links(i)
+            .iter()
+            .map(|l| l.weight * (model.z[i] - model.z[l.to as usize]).max(0.0) / l.len)
+            .sum();
+        let expected = (1.0 + deposition) * uplift_rate / k * (model.flow.area[i] / A0).powf(-m);
+        assert!(
+            (mean_slope / expected - 1.0).abs() < 3.0e-2,
+            "cell {i}: weighted slope {mean_slope} vs predicted {expected}"
+        );
     }
 }

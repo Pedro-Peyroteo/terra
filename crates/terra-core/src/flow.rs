@@ -1,4 +1,10 @@
-//! Flow routing: depression filling, D8 receivers, drainage order and area.
+//! Flow routing: depression filling, downhill links, drainage order and area.
+//!
+//! Water leaves each cell toward lower neighbours. In single-direction mode it
+//! all goes to the steepest one (D8). In multiple-direction mode it is shared
+//! between every lower neighbour in proportion to a power of the slope
+//! (Freeman 1991; Quinn et al. 1991), which lets flow spread on open slopes
+//! and gather in hollows instead of following the grid.
 
 use crate::Grid;
 use std::cmp::Ordering;
@@ -16,17 +22,43 @@ const FILL_EPS: f64 = 1.0e-7;
 /// or flat plains would be mistaken for lakes and stop eroding.
 pub const LAKE_TOL: f64 = 0.1;
 
-/// The eight neighbours as `(dx, dy, distance in cells)`.
-pub const NEIGHBOURS: [(i32, i32, f64); 8] = [
-    (1, 0, 1.0),
-    (-1, 0, 1.0),
-    (0, 1, 1.0),
-    (0, -1, 1.0),
-    (1, 1, std::f64::consts::SQRT_2),
-    (-1, 1, std::f64::consts::SQRT_2),
-    (1, -1, std::f64::consts::SQRT_2),
-    (-1, -1, std::f64::consts::SQRT_2),
+/// Links carrying less than this share of a cell's flow are dropped and their
+/// share given to the others.
+const MIN_SHARE: f64 = 0.01;
+
+/// The eight neighbours as `(dx, dy, distance in cells, contour length)`. The
+/// contour lengths are those of Quinn et al. (1991), as fractions of a cell.
+pub const NEIGHBOURS: [(i32, i32, f64, f64); 8] = [
+    (1, 0, 1.0, 0.5),
+    (-1, 0, 1.0, 0.5),
+    (0, 1, 1.0, 0.5),
+    (0, -1, 1.0, 0.5),
+    (1, 1, std::f64::consts::SQRT_2, 0.354),
+    (-1, 1, std::f64::consts::SQRT_2, 0.354),
+    (1, -1, std::f64::consts::SQRT_2, 0.354),
+    (-1, -1, std::f64::consts::SQRT_2, 0.354),
 ];
+
+/// How a cell's flow is divided between its lower neighbours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Routing {
+    /// Everything goes to the steepest neighbour.
+    Steepest,
+    /// Shared in proportion to `slope^exponent`. 1 spreads flow widely;
+    /// larger values concentrate it toward the steepest neighbour.
+    Multiple { exponent: f64 },
+}
+
+/// One downhill connection from a cell.
+#[derive(Clone, Copy, Debug)]
+pub struct Link {
+    /// The lower neighbour.
+    pub to: u32,
+    /// Share of the cell's flow that takes this link; a cell's shares sum to 1.
+    pub weight: f64,
+    /// Distance to the neighbour in metres.
+    pub len: f64,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Node {
@@ -53,16 +85,16 @@ impl PartialOrd for Node {
 pub struct Flow {
     /// Surface with depressions filled to their spill level.
     pub filled: Vec<f64>,
-    /// Downstream neighbour of each cell; a cell that is its own receiver is
-    /// an outlet (base level).
+    /// The neighbour taking the largest share of each cell's flow; a cell that
+    /// is its own receiver is an outlet.
     pub receiver: Vec<u32>,
-    /// Distance to the receiver in metres.
+    /// Distance to that neighbour in metres.
     pub dist: Vec<f64>,
-    /// Cells ordered so every receiver comes before its donors.
+    /// Cells in drainage order: every cell comes after all the cells it
+    /// drains to.
     pub stack: Vec<u32>,
     /// Upstream contributing area weighted by runoff, in square metres.
     pub area: Vec<f64>,
-
     /// True where the cell lay under a filled depression (a lake) when flow
     /// was last routed.
     pub lake: Vec<bool>,
@@ -70,12 +102,14 @@ pub struct Flow {
     /// of a basin that has none.
     pub outlet: Vec<bool>,
 
+    /// Downhill links of all cells, grouped by cell; see [`Flow::links`].
+    links: Vec<Link>,
+    link_start: Vec<u32>,
+    /// Each cell's place in `stack`.
+    rank: Vec<u32>,
     visited: Vec<bool>,
-    cursor: Vec<u32>,
     heap: BinaryHeap<Node>,
     pit: VecDeque<u32>,
-    donor_start: Vec<u32>,
-    donors: Vec<u32>,
 }
 
 impl Flow {
@@ -88,18 +122,24 @@ impl Flow {
             area: vec![0.0; n],
             lake: vec![false; n],
             outlet: vec![false; n],
+            links: Vec::with_capacity(2 * n),
+            link_start: vec![0; n + 1],
+            rank: vec![0; n],
             visited: vec![false; n],
-            cursor: Vec::with_capacity(n),
             heap: BinaryHeap::with_capacity(n / 4),
             pit: VecDeque::new(),
-            donor_start: vec![0; n + 1],
-            donors: vec![0; n],
         }
+    }
+
+    /// The downhill links of cell `i`; empty for an outlet.
+    #[inline]
+    pub fn links(&self, i: usize) -> &[Link] {
+        &self.links[self.link_start[i] as usize..self.link_start[i + 1] as usize]
     }
 
     /// Route flow over surface `z`. `base` marks fixed outlet cells; `runoff`
     /// scales each cell's contribution to drainage area.
-    pub fn route(&mut self, grid: &Grid, z: &[f64], base: &[bool], runoff: f64) {
+    pub fn route(&mut self, grid: &Grid, z: &[f64], base: &[bool], runoff: f64, routing: Routing) {
         let n = grid.len();
         assert_eq!(z.len(), n);
         assert_eq!(base.len(), n);
@@ -107,20 +147,21 @@ impl Flow {
         for i in 0..n {
             self.lake[i] = self.filled[i] - z[i] > LAKE_TOL;
         }
-        self.receivers(grid);
-        self.order(n);
+        self.link(grid, routing);
         self.accumulate(grid, runoff);
     }
 
-    /// Priority-Flood+epsilon: grow inward from the outlets, always from the lowest
-    /// cell on the frontier, raising anything lower than the frontier to just
-    /// above it.
+    /// Priority-Flood+epsilon: grow inward from the outlets, always from the
+    /// lowest cell on the frontier, raising anything lower than the frontier
+    /// to just above it. The order in which cells are reached is a drainage
+    /// order: each cell is reached from a lower one.
     fn fill(&mut self, grid: &Grid, z: &[f64], base: &[bool]) {
         let (nx, ny) = (grid.nx as i32, grid.ny as i32);
         self.visited.fill(false);
         self.outlet.fill(false);
         self.heap.clear();
         self.pit.clear();
+        self.stack.clear();
 
         for (i, &is_base) in base.iter().enumerate() {
             if is_base {
@@ -141,9 +182,11 @@ impl Flow {
             } else {
                 break;
             };
+            self.rank[c] = self.stack.len() as u32;
+            self.stack.push(c as u32);
             let level = self.filled[c];
             let (cx, cy) = ((c as i32) % nx, (c as i32) / nx);
-            for &(dx, dy, _) in &NEIGHBOURS {
+            for &(dx, dy, _, _) in &NEIGHBOURS {
                 let (x, y) = (cx + dx, cy + dy);
                 if x < 0 || y < 0 || x >= nx || y >= ny {
                     continue;
@@ -162,6 +205,7 @@ impl Flow {
                 }
             }
         }
+        debug_assert_eq!(self.stack.len(), z.len(), "the fill did not reach every cell");
     }
 
     fn seed(&mut self, i: usize, level: f64) {
@@ -171,12 +215,14 @@ impl Flow {
         self.heap.push(Node { z: level, i: i as u32 });
     }
 
-    /// Steepest descent on the filled surface. Outlets are their own receiver;
-    /// every other cell has a strictly lower neighbour because the fill
-    /// reached it from one.
-    fn receivers(&mut self, grid: &Grid) {
+    /// Build each cell's downhill links on the filled surface. A neighbour
+    /// qualifies if it is lower and comes earlier in the drainage order; the
+    /// cell the fill reached this one from always does.
+    fn link(&mut self, grid: &Grid, routing: Routing) {
         let (nx, ny) = (grid.nx as i32, grid.ny as i32);
+        self.links.clear();
         for i in 0..grid.len() {
+            self.link_start[i] = self.links.len() as u32;
             if self.outlet[i] {
                 self.receiver[i] = i as u32;
                 self.dist[i] = 0.0;
@@ -184,78 +230,88 @@ impl Flow {
             }
             let (cx, cy) = ((i as i32) % nx, (i as i32) / nx);
             let here = self.filled[i];
-            let mut best = i;
-            let mut best_slope = 0.0;
-            let mut best_len = 0.0;
-            for &(dx, dy, len) in &NEIGHBOURS {
+            // (neighbour, distance in cells, slope, contour length)
+            let mut lower = [(0usize, 0.0f64, 0.0f64, 0.0f64); 8];
+            let mut count = 0;
+            let mut steepest = 0;
+            for &(dx, dy, len, contour) in &NEIGHBOURS {
                 let (x, y) = (cx + dx, cy + dy);
                 if x < 0 || y < 0 || x >= nx || y >= ny {
                     continue;
                 }
                 let j = (y * nx + x) as usize;
                 let slope = (here - self.filled[j]) / len;
-                if slope > best_slope {
-                    best_slope = slope;
-                    best = j;
-                    best_len = len;
+                if slope > 0.0 && self.rank[j] < self.rank[i] {
+                    if slope > lower[steepest].2 {
+                        steepest = count;
+                    }
+                    lower[count] = (j, len, slope, contour);
+                    count += 1;
                 }
             }
-            debug_assert!(best != i, "cell {i} has no lower neighbour after filling");
-            self.receiver[i] = best as u32;
-            self.dist[i] = best_len * grid.dx;
+            debug_assert!(count > 0, "cell {i} has no lower neighbour after filling");
+            let top = lower[steepest];
+            self.receiver[i] = top.0 as u32;
+            self.dist[i] = top.1 * grid.dx;
+
+            let exponent = match routing {
+                Routing::Multiple { exponent } if count > 1 => exponent,
+                _ => {
+                    self.push(top.0, 1.0, top.1 * grid.dx);
+                    continue;
+                }
+            };
+            // Shares relative to the steepest link, which keeps the powers in
+            // range whatever the slopes are.
+            let mut share = [0.0f64; 8];
+            let mut total = 0.0;
+            for k in 0..count {
+                let relative = lower[k].2 / top.2;
+                // The general power function is slow enough to dominate
+                // routing; the common exponents avoid it.
+                let powered = if exponent == 1.0 {
+                    relative
+                } else if exponent == 1.5 {
+                    relative * relative.sqrt()
+                } else if exponent == 2.0 {
+                    relative * relative
+                } else {
+                    relative.powf(exponent)
+                };
+                share[k] = powered * lower[k].3;
+                total += share[k];
+            }
+            let mut kept = 0.0;
+            for k in 0..count {
+                if k != steepest && share[k] < MIN_SHARE * total {
+                    share[k] = 0.0;
+                }
+                kept += share[k];
+            }
+            for k in 0..count {
+                if share[k] > 0.0 {
+                    self.push(lower[k].0, share[k] / kept, lower[k].1 * grid.dx);
+                }
+            }
         }
+        self.link_start[grid.len()] = self.links.len() as u32;
     }
 
-    /// Breadth-first walk up the drainage tree from the outlets.
-    fn order(&mut self, n: usize) {
-        self.donor_start.fill(0);
-        for i in 0..n {
-            let r = self.receiver[i] as usize;
-            if r != i {
-                self.donor_start[r + 1] += 1;
-            }
-        }
-        for i in 0..n {
-            self.donor_start[i + 1] += self.donor_start[i];
-        }
-        self.cursor.clear();
-        self.cursor.extend_from_slice(&self.donor_start[..n]);
-        for i in 0..n {
-            let r = self.receiver[i] as usize;
-            if r != i {
-                self.donors[self.cursor[r] as usize] = i as u32;
-                self.cursor[r] += 1;
-            }
-        }
-
-        self.stack.clear();
-        for i in 0..n {
-            if self.receiver[i] as usize == i {
-                self.stack.push(i as u32);
-            }
-        }
-        let mut head = 0;
-        while head < self.stack.len() {
-            let c = self.stack[head] as usize;
-            head += 1;
-            let (a, b) = (self.donor_start[c] as usize, self.donor_start[c + 1] as usize);
-            for k in a..b {
-                self.stack.push(self.donors[k]);
-            }
-        }
-        debug_assert_eq!(self.stack.len(), n, "drainage network does not span the grid");
+    fn push(&mut self, to: usize, weight: f64, len: f64) {
+        self.links.push(Link { to: to as u32, weight, len });
     }
 
+    /// Pass each cell's area down its links, highest cells first.
     fn accumulate(&mut self, grid: &Grid, runoff: f64) {
         let cell = grid.dx * grid.dx * runoff;
         self.area.fill(cell);
         for k in (0..self.stack.len()).rev() {
             let i = self.stack[k] as usize;
-            let r = self.receiver[i] as usize;
-            if r != i {
-                self.area[r] += self.area[i];
+            let area = self.area[i];
+            for l in self.link_start[i] as usize..self.link_start[i + 1] as usize {
+                let link = self.links[l];
+                self.area[link.to as usize] += area * link.weight;
             }
         }
     }
-
 }

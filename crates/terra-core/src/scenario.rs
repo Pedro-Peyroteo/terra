@@ -135,6 +135,8 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         // metres per million years.
         inland_lowering: 3.0e-6,
         deposition: 1.0,
+        multiple_flow: true,
+        flow_exponent: 1.0,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
@@ -190,6 +192,8 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
         diffusivity: 0.02,
         uplift_rate: 1.0e-3,
         deposition: 1.0,
+        multiple_flow: true,
+        flow_exponent: 1.0,
         ..Params::default()
     };
     Model::new(grid, z, base, uplift, strat, params)

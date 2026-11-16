@@ -195,6 +195,10 @@ impl Panel {
         changed |= slider(ui, &mut p.k_scale, 0.1..=10.0, true, "Erodibility x");
         changed |= slider(ui, &mut p.runoff, 0.1..=10.0, true, "Runoff x");
         changed |= slider(ui, &mut p.deposition, 0.0..=3.0, false, "River deposition G");
+        changed |= ui.checkbox(&mut p.multiple_flow, "Split flow between downhill neighbours").changed();
+        if p.multiple_flow {
+            changed |= slider(ui, &mut p.flow_exponent, 0.5..=6.0, false, "Flow concentration");
+        }
         changed |= slider(ui, &mut p.isostasy, 0.0..=1.0, false, "Isostatic rebound");
         let mut inland = p.inland_lowering * 1.0e6;
         changed |= slider(ui, &mut inland, 0.0..=20.0, false, "Interior lowering (m/Myr)");
