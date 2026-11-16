@@ -1,5 +1,6 @@
 //! Ready-made starting conditions.
 
+use crate::lava::{Fissure, Volcanism};
 use crate::model::{Model, Params};
 use crate::noise;
 use crate::strat::{Layer, Material, Stratigraphy};
@@ -9,6 +10,8 @@ use crate::Grid;
 pub enum Scenario {
     /// A high plateau of flat-lying rock beside a new, low coastline.
     Escarpment,
+    /// Fissure eruptions bury a sedimentary plain under a pile of lava.
+    LavaPlateau,
     /// A band of sustained uplift cutting through tilted hard and soft beds.
     MountainBelt,
     /// A uniformly uplifting block of uniform rock: the textbook test case.
@@ -16,12 +19,17 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 3] =
-        [Scenario::Escarpment, Scenario::MountainBelt, Scenario::UpliftingBlock];
+    pub const ALL: [Scenario; 4] = [
+        Scenario::Escarpment,
+        Scenario::LavaPlateau,
+        Scenario::MountainBelt,
+        Scenario::UpliftingBlock,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Scenario::Escarpment => "Rifted-margin escarpment",
+            Scenario::LavaPlateau => "Lava plateau",
             Scenario::MountainBelt => "Mountain belt",
             Scenario::UpliftingBlock => "Uplifting block",
         }
@@ -33,6 +41,12 @@ impl Scenario {
                 "A lava-capped plateau is left standing beside a new coastline (east). \
                  Rivers draining to the coast eat back into the plateau; the hard cap over \
                  soft sediments holds up a retreating wall. Inspired by the Drakensberg."
+            }
+            Scenario::LavaPlateau => {
+                "A sedimentary plain is buried by flood basalt: for three million years \
+                 lava pours from fissures, flow upon flow, into a pile over a kilometre \
+                 thick. Then the eruptions stop and rivers begin to cut it up. The story \
+                 before the escarpment."
             }
             Scenario::MountainBelt => {
                 "Rock rises along a central belt and drains north and south. Tilted hard \
@@ -49,6 +63,7 @@ impl Scenario {
     pub fn build(self, nx: usize, ny: usize, seed: u64) -> Model {
         match self {
             Scenario::Escarpment => escarpment(nx, ny, seed),
+            Scenario::LavaPlateau => lava_plateau(nx, ny, seed),
             Scenario::MountainBelt => mountain_belt(nx, ny, seed),
             Scenario::UpliftingBlock => uplifting_block(nx, ny, seed),
         }
@@ -69,6 +84,7 @@ mod color {
     pub const HARD: [f32; 3] = [0.36, 0.34, 0.36];
     pub const SOFT: [f32; 3] = [0.46, 0.36, 0.26];
     pub const CORE: [f32; 3] = [0.50, 0.42, 0.44];
+    pub const DOLERITE: [f32; 3] = [0.10, 0.20, 0.16];
 }
 
 fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
@@ -142,6 +158,93 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
     // An old land surface has integrated drainage: start without lakes.
     model.fill_depressions();
+    model
+}
+
+fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
+    let grid = Grid::new(nx, ny, 400.0);
+    let (width, height) = grid.extent();
+    let n = grid.len();
+
+    // A rolling plain that drains south, toward the rest of the continent.
+    let mut z = vec![0.0; n];
+    let mut base = vec![false; n];
+    for y in 0..ny {
+        for x in 0..nx {
+            let i = grid.idx(x, y);
+            let south = (y as f64 + 1.0) * grid.dx / height;
+            z[i] = 900.0 - 250.0 * south
+                + 40.0 * noise::fbm(x as f64 / 40.0, y as f64 / 40.0, 5, seed)
+                + 2.0 * noise::white(x, y, seed ^ 0xA5A5);
+            if y == ny - 1 {
+                z[i] = 600.0;
+                base[i] = true;
+            }
+        }
+    }
+
+    // The plain's own rocks, top down, with a sill of dolerite intruded into
+    // the mudstones. Erodibilities are plausible relative values.
+    let materials = vec![
+        Material::new("Massive sandstone", 0.1e-3, color::CAVE_SANDSTONE),
+        Material::new("Red mudstone", 0.6e-3, color::RED_BEDS),
+        Material::new("Dolerite", 0.08e-3, color::DOLERITE),
+        Material::new("Mudstone and sandstone", 0.35e-3, color::MUDSTONE),
+    ];
+    let layers = vec![
+        Layer { material: 0, base: 600.0 },
+        Layer { material: 1, base: 450.0 },
+        Layer { material: 2, base: 400.0 },
+        Layer { material: 1, base: 250.0 },
+        Layer { material: 3, base: 0.0 },
+    ];
+    let mut strat = Stratigraphy::new(materials, layers);
+    let lava = strat.add_material(Material::new("Flood basalt", 0.15e-3, color::BASALT));
+
+    let params = Params {
+        dt: 25_000.0,
+        diffusivity: 0.01,
+        isostasy: 0.8,
+        inland_lowering: 3.0e-6,
+        deposition: 1.0,
+        multiple_flow: true,
+        flow_exponent: 1.0,
+        ..Params::default()
+    };
+    let mut model = Model::new(grid, z, base, vec![0.0; n], strat, params);
+    model.fill_depressions();
+
+    // Fissures trending a little west of north, each fed by a dolerite dyke.
+    let fissure = |x0: f64, y0: f64, x1: f64, y1: f64| Fissure {
+        from: (x0 * width, y0 * height),
+        to: (x1 * width, y1 * height),
+    };
+    let fissures = vec![
+        fissure(0.22, 0.12, 0.14, 0.52),
+        fissure(0.48, 0.08, 0.40, 0.46),
+        fissure(0.72, 0.20, 0.63, 0.62),
+        fissure(0.36, 0.50, 0.30, 0.80),
+        fissure(0.86, 0.10, 0.82, 0.40),
+    ];
+    // Enough lava to bury the map 1200 m deep on average. Flood basalt flows
+    // are thin sheets that travel hundreds of kilometres: here 15 m thick,
+    // about three cells wide, with enough lava to run the length of the map,
+    // so they reach its low ground and fill it from there. Whatever is still
+    // flowing at the map's edge carries on beyond it.
+    let cell_area = grid.dx * grid.dx;
+    let (start, end) = (0.5e6, 3.5e6);
+    let volume = 1200.0 * n as f64 * cell_area;
+    model.volcanism = Some(Volcanism::new(
+        n,
+        fissures,
+        lava,
+        Some(2),
+        (start, end),
+        volume / (end - start),
+        15.0,
+        3.0 * ny as f64 * 15.0 * cell_area,
+        seed,
+    ));
     model
 }
 

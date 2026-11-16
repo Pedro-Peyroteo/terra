@@ -1,15 +1,20 @@
 //! The landscape model: state, parameters and the time step.
 
 use crate::flow::{Flow, Routing};
-use crate::strat::{Cover, Stratigraphy};
+use crate::lava::Volcanism;
+use crate::strat::{Cover, Dyke, Stratigraphy};
 use crate::{Grid, A0};
 
 /// Elevation of the sea, m. Base-level cells at or below it never move.
 pub const SEA_LEVEL: f64 = 0.0;
 
-/// Cover thinner than this is treated as a veneer when reporting which
-/// material is at the surface; the bedrock beneath shows through.
-pub const VISIBLE_COVER: f64 = 1.0;
+/// A bed thinner than this is treated as a veneer when reporting which
+/// material is at the surface; what lies beneath shows through, as on a
+/// geological map. It does not affect the physics.
+pub const VISIBLE_COVER: f64 = 5.0;
+
+/// Marks a cell that no dyke cuts.
+const NO_INTRUSION: u8 = u8::MAX;
 
 /// Most beds and layers a river may cut through at one cell in one step.
 const MAX_BED_PASSES: usize = 8;
@@ -54,6 +59,9 @@ pub struct Params {
     /// With `multiple_flow`, shares go as `slope^flow_exponent`: 1 spreads
     /// flow widely, larger values concentrate it toward the steepest path.
     pub flow_exponent: f64,
+    /// Multiplier on the eruption rate of the scenario's volcanic episode;
+    /// 0 keeps the volcanoes quiet.
+    pub eruption_scale: f64,
 }
 
 impl Default for Params {
@@ -71,6 +79,7 @@ impl Default for Params {
             deposition: 0.0,
             multiple_flow: false,
             flow_exponent: 1.0,
+            eruption_scale: 1.0,
         }
     }
 }
@@ -91,6 +100,10 @@ pub struct Stats {
     pub sediment_export: f64,
     /// Sweeps the sediment solver needed in the last step.
     pub solver_passes: usize,
+    /// Lava erupted so far, cubic metres.
+    pub lava_erupted: f64,
+    /// Whether lava erupted during the last step.
+    pub erupting: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,6 +141,20 @@ struct RiverNode {
     rate_below: f64,
     /// Deposition coefficient times cell area over drainage area.
     gain: f64,
+}
+
+impl RiverNode {
+    /// The level that cells draining into this one are cutting down toward:
+    /// its surface, or for a lake the water surface, which a river cannot
+    /// cut below.
+    #[inline]
+    fn level(&self) -> f64 {
+        if self.kind == NodeKind::Lake {
+            self.top + self.cap
+        } else {
+            self.z
+        }
+    }
 }
 
 /// One downhill link as the river solver sees it.
@@ -176,7 +203,14 @@ pub struct Model {
     pub sediment_flux: Vec<f64>,
     /// Sweeps the sediment solver needed in the last step.
     pub solver_passes: usize,
+    /// The scenario's volcanic episode, if it has one.
+    pub volcanism: Option<Volcanism>,
+    /// Mean thickness of lava added over the land in the last step, m.
+    pub lava_added: f64,
 
+    /// For each cell, the material of the dyke cutting it, or `NO_INTRUSION`.
+    intrusion: Vec<u8>,
+    lava_gain: Vec<f64>,
     /// Surface after uplift, before this step's erosion.
     scratch: Vec<f64>,
     before_creep: Vec<f64>,
@@ -224,6 +258,10 @@ impl Model {
             rebound_rate: 0.0,
             sediment_flux: vec![0.0; n],
             solver_passes: 0,
+            volcanism: None,
+            lava_added: 0.0,
+            intrusion: vec![NO_INTRUSION; n],
+            lava_gain: vec![0.0; n],
             scratch: vec![0.0; n],
             before_creep: vec![0.0; n],
             power: vec![0.0; n],
@@ -232,9 +270,121 @@ impl Model {
             drops: Vec::with_capacity(2 * n),
             inflow: vec![0.0; n],
         };
+        for dyke in model.strat.dykes.clone() {
+            model.mark_dyke(&dyke);
+        }
         model.update_surface();
         model.route();
         model
+    }
+
+    /// Record which cells a dyke cuts. Whatever was deposited on those cells
+    /// is cut too, and becomes dyke rock.
+    fn mark_dyke(&mut self, dyke: &Dyke) {
+        let Grid { nx, dx, .. } = self.grid;
+        // Wide enough that the cells along any trace form an unbroken line.
+        let reach = dyke.half_width.max(0.51 * dx);
+        for i in 0..self.z.len() {
+            let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
+            if dyke.distance(x, y) <= reach {
+                self.intrusion[i] = dyke.material;
+                self.cover.replace(i, dyke.material);
+            }
+        }
+    }
+
+    /// Intrude a dyke during the run.
+    pub fn add_dyke(&mut self, dyke: Dyke) {
+        self.mark_dyke(&dyke);
+        self.strat.dykes.push(dyke);
+        self.update_surface();
+    }
+
+    #[inline]
+    fn intrusion_at(&self, i: usize) -> Option<u8> {
+        let material = self.intrusion[i];
+        (material != NO_INTRUSION).then_some(material)
+    }
+
+    /// Erupt this step's share of the volcanic episode: flow units pour from
+    /// random points along the fissures and freeze into beds of lava. Returns
+    /// the mean thickness added over the land, in metres.
+    fn erupt(&mut self, dt: f64) -> f64 {
+        let Some(mut episode) = self.volcanism.take() else { return 0.0 };
+        let Grid { nx, ny, dx } = self.grid;
+        let due = episode.rate * self.params.eruption_scale * episode.overlap(self.time, dt);
+        let mut added = 0.0;
+        if due > 0.0 && !episode.fissures.is_empty() {
+            episode.pending += due;
+            self.lava_gain.fill(0.0);
+            while episode.pending >= episode.flow_volume {
+                episode.pending -= episode.flow_volume;
+                let which = (episode.random() * episode.fissures.len() as f64) as usize;
+                let which = which.min(episode.fissures.len() - 1);
+                let fissure = episode.fissures[which];
+                if let (Some(material), false) = (episode.dyke, episode.fed[which]) {
+                    // The first eruption along a fissure leaves its feeder.
+                    episode.fed[which] = true;
+                    let dyke =
+                        Dyke { from: fissure.from, to: fissure.to, half_width: 0.0, material };
+                    self.mark_dyke(&dyke);
+                    self.strat.dykes.push(dyke);
+                }
+                let along = episode.random();
+                let x = fissure.from.0 + along * (fissure.to.0 - fissure.from.0);
+                let y = fissure.from.1 + along * (fissure.to.1 - fissure.from.1);
+                let cx = ((x / dx).round().max(0.0) as usize).min(nx - 1);
+                let cy = ((y / dx).round().max(0.0) as usize).min(ny - 1);
+                let lost = episode.flows.pour(
+                    &self.grid,
+                    &mut self.z,
+                    &mut self.lava_gain,
+                    &self.base_level,
+                    cy * nx + cx,
+                    episode.flow_volume,
+                    episode.flow_thickness,
+                );
+                episode.erupted += episode.flow_volume;
+                episode.lost += lost;
+            }
+            let mut land = 0usize;
+            for i in 0..self.z.len() {
+                land += !self.base_level[i] as usize;
+                if self.lava_gain[i] > 0.0 {
+                    self.cover.deposit(i, episode.lava, self.lava_gain[i]);
+                    added += self.lava_gain[i];
+                }
+            }
+            added /= land.max(1) as f64;
+            // The lava field carries on beyond the map, so the land that an
+            // inland outlet stands for is buried as deeply as the land
+            // beside it.
+            for i in 0..self.z.len() {
+                if !(self.base_level[i] && self.z[i] > SEA_LEVEL) {
+                    continue;
+                }
+                let (cx, cy) = ((i % nx) as i32, (i / nx) as i32);
+                let (mut sum, mut count) = (0.0, 0);
+                for &(ox, oy, _, _) in &crate::flow::NEIGHBOURS {
+                    let (x, y) = (cx + ox, cy + oy);
+                    if x < 0 || y < 0 || x >= nx as i32 || y >= ny as i32 {
+                        continue;
+                    }
+                    let j = y as usize * nx + x as usize;
+                    if !self.base_level[j] {
+                        sum += self.lava_gain[j];
+                        count += 1;
+                    }
+                }
+                if count > 0 && sum > 0.0 {
+                    let burial = sum / count as f64;
+                    self.z[i] += burial;
+                    self.cover.deposit(i, episode.lava, burial);
+                }
+            }
+        }
+        self.volcanism = Some(episode);
+        added
     }
 
     /// Fill every closed depression to its spill level with sediment, as an
@@ -277,8 +427,9 @@ impl Model {
             } else {
                 self.z[i] = (self.z[i] + self.outlet_rise(i) * dt).max(SEA_LEVEL);
             }
-            self.scratch[i] = self.z[i];
         }
+        self.lava_added = self.erupt(dt);
+        self.scratch.copy_from_slice(&self.z);
 
         self.route();
         self.rivers(dt);
@@ -302,8 +453,9 @@ impl Model {
             }
         }
 
-        // Rebound responds to erosion of the land itself, not to the rock
-        // carried out through the fixed boundary cells.
+        // The plate rises as erosion unloads it and sinks under the weight of
+        // new lava. It responds to what happens on the land itself, not to
+        // the rock carried out through the fixed boundary cells.
         let (mut eroded, mut land) = (0.0, 0usize);
         for i in 0..n_cells {
             self.erosion_rate[i] = if self.base_level[i] {
@@ -316,8 +468,8 @@ impl Model {
                 rate
             };
         }
-        self.rebound_rate =
-            self.params.isostasy.clamp(0.0, 1.0) * (eroded / land.max(1) as f64).max(0.0);
+        let unloading = eroded / land.max(1) as f64 - self.lava_added / dt;
+        self.rebound_rate = self.params.isostasy.clamp(0.0, 1.0) * unloading;
         self.update_surface();
         self.time += dt;
     }
@@ -414,21 +566,23 @@ impl Model {
                     let beds = self.cover.beds(i);
                     let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
                     let rock_h = top - self.cover.total(i) - self.rock_uplift[i];
-                    let layer = self.strat.layer_at(rock_h, x, y);
-                    let rock = |layer: usize, from: f64| {
-                        let base = self.strat.layer_base(layer, x, y);
-                        (self.strat.layers[layer].material, (from - base).max(0.0))
-                    };
-                    let below = |layer: usize| {
-                        if layer + 1 < self.strat.layers.len() {
-                            rock(layer + 1, self.strat.layer_base(layer, x, y))
-                        } else {
-                            (self.strat.layers[layer].material, f64::INFINITY)
-                        }
+                    let intrusion = self.intrusion_at(i);
+                    // Material and thickness of the bedrock unit beneath `h`.
+                    let rock = |h: f64| {
+                        let (material, base) = self.strat.unit_below(h, x, y, intrusion);
+                        (material, h - base)
                     };
                     let (first, second) = match beds.len() {
-                        0 => (rock(layer, rock_h), below(layer)),
-                        1 => ((beds[0].material, beds[0].thickness), rock(layer, rock_h)),
+                        0 => {
+                            let upper = rock(rock_h);
+                            let lower = if upper.1.is_finite() {
+                                rock(rock_h - upper.1)
+                            } else {
+                                (upper.0, f64::INFINITY)
+                            };
+                            (upper, lower)
+                        }
+                        1 => ((beds[0].material, beds[0].thickness), rock(rock_h)),
                         len => (
                             (beds[len - 1].material, beds[len - 1].thickness),
                             (beds[len - 2].material, beds[len - 2].thickness),
@@ -456,10 +610,9 @@ impl Model {
                 let node = self.nodes[k];
                 let arriving = node.inflow.max(0.0);
                 let z_new = match node.kind {
-                    NodeKind::Fixed => continue,
-                    // Standing water: no incision, and arriving sediment
-                    // settles until the lake is full.
-                    NodeKind::Lake => node.top + arriving.min(node.cap),
+                    // Outlets do not move, and lakes are settled in the
+                    // downstream sweep below.
+                    NodeKind::Fixed | NodeKind::Lake => continue,
                     // Yuan et al.'s update, rearranged: deposition raises the
                     // level the river starts cutting from and slows the cut.
                     NodeKind::River => {
@@ -468,7 +621,7 @@ impl Model {
                         for (slot, drop) in
                             self.drops[node.first_drop as usize..][..links].iter().enumerate()
                         {
-                            below[slot] = (self.nodes[drop.to as usize].z, drop.pull);
+                            below[slot] = (self.nodes[drop.to as usize].level(), drop.pull);
                         }
                         let below = &below[..links];
                         let start = node.top + node.gain * arriving / (1.0 + node.gain);
@@ -499,7 +652,16 @@ impl Model {
                 node.inflow = 0.0;
             }
             for k in (0..count).rev() {
-                let node = self.nodes[k];
+                let mut node = self.nodes[k];
+                if transport && node.kind == NodeKind::Lake {
+                    // Standing water: no incision, and arriving sediment
+                    // settles until the lake is full. Everything upstream
+                    // has been counted by now, so this is settled in one go
+                    // however long the chain of lake cells.
+                    node.z = node.top + node.inflow.max(0.0).min(node.cap);
+                    worst = worst.max((node.z - self.nodes[k].z).abs());
+                    self.nodes[k].z = node.z;
+                }
                 let carried = node.inflow + node.top - node.z;
                 for d in node.first_drop as usize..node.first_drop as usize + node.drops as usize {
                     let drop = self.drops[d];
@@ -550,7 +712,7 @@ impl Model {
         let beds = self.cover.beds(i);
         let mut bed = beds.len();
         let mut rock_h = top - self.cover.total(i) - self.rock_uplift[i];
-        let mut layer = self.strat.layer_at(rock_h, x, y);
+        let intrusion = self.intrusion_at(i);
         let mut z = start;
         let mut bed_top = top;
         let mut time_left = time;
@@ -558,8 +720,8 @@ impl Model {
             let (material, thickness) = if bed > 0 {
                 (beds[bed - 1].material, beds[bed - 1].thickness)
             } else {
-                let base = self.strat.layer_base(layer, x, y);
-                (self.strat.layers[layer].material, (rock_h - base).max(0.0))
+                let (material, base) = self.strat.unit_below(rock_h, x, y, intrusion);
+                (material, rock_h - base)
             };
             let rate = self.strat.materials[material as usize].erodibility * power;
             let bed_base = bed_top - thickness;
@@ -574,7 +736,6 @@ impl Model {
                 bed -= 1;
             } else {
                 rock_h -= thickness;
-                layer += 1;
             }
         }
         z
@@ -584,12 +745,14 @@ impl Model {
     fn update_surface(&mut self) {
         let Grid { nx, dx, .. } = self.grid;
         for i in 0..self.z.len() {
-            let cover = self.cover.total(i);
-            self.material[i] = match self.cover.beds(i).last() {
-                Some(top) if cover > VISIBLE_COVER => top.material,
-                _ => {
+            // The uppermost bed thick enough to count, else the bedrock.
+            let shown = self.cover.beds(i).iter().rev().find(|b| b.thickness > VISIBLE_COVER);
+            self.material[i] = match shown {
+                Some(bed) => bed.material,
+                None => {
                     let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
-                    self.strat.material_at(self.z[i] - cover - self.rock_uplift[i], x, y)
+                    let rock_h = self.z[i] - self.cover.total(i) - self.rock_uplift[i];
+                    self.strat.unit_below(rock_h, x, y, self.intrusion_at(i)).0
                 }
             };
         }
@@ -623,6 +786,8 @@ impl Model {
         }
         s.lake_fraction = lakes as f64 / n;
         s.solver_passes = self.solver_passes;
+        s.lava_erupted = self.volcanism.as_ref().map_or(0.0, |v| v.erupted);
+        s.erupting = self.lava_added > 0.0;
         s
     }
 }

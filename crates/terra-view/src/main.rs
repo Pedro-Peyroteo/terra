@@ -1,7 +1,7 @@
 //! Interactive viewer for the landscape evolution model.
 //!
 //! ```text
-//! cargo run --release -p terra-view
+//! cargo run --release -p terra-view [-- escarpment|lava|belt|block]
 //! cargo run --release -p terra-view -- --capture out/view.png escarpment 1000 256
 //! ```
 
@@ -27,14 +27,26 @@ fn main() {
         capture(&args[1..]);
         return;
     }
+    let scenario = args.first().map_or(Scenario::Escarpment, |name| parse_scenario(name));
     let event_loop = EventLoop::new().expect("create event loop");
-    event_loop.run_app(&mut App::default()).expect("run event loop");
+    event_loop.run_app(&mut App { scenario, gfx: None }).expect("run event loop");
+}
+
+fn parse_scenario(name: &str) -> Scenario {
+    match name {
+        "escarpment" => Scenario::Escarpment,
+        "lava" => Scenario::LavaPlateau,
+        "belt" => Scenario::MountainBelt,
+        "block" => Scenario::UpliftingBlock,
+        other => panic!("unknown scenario {other:?}: use escarpment, lava, belt or block"),
+    }
 }
 
 /// A sensible end point for each scenario's story, in Myr.
 fn default_stop(scenario: Scenario) -> f64 {
     match scenario {
         Scenario::Escarpment => 150.0,
+        Scenario::LavaPlateau => 40.0,
         Scenario::MountainBelt => 30.0,
         Scenario::UpliftingBlock => 20.0,
     }
@@ -56,6 +68,7 @@ struct Panel {
     stats: Stats,
     step_ms: f32,
     extent_km: f32,
+    volcanic: bool,
 
     view: View,
     camera: Camera,
@@ -78,6 +91,7 @@ impl Panel {
             stats: Stats::default(),
             step_ms: 0.0,
             extent_km: 100.0,
+            volcanic: false,
             view: View::default(),
             camera: Camera::framing(100.0),
             viewport_px: (1, 1),
@@ -90,6 +104,7 @@ impl Panel {
         self.running = snapshot.running;
         self.stats = snapshot.stats;
         self.step_ms = snapshot.step_ms;
+        self.volcanic = snapshot.volcanic;
         self.extent_km = (snapshot.nx as f64 * snapshot.dx / 1000.0) as f32;
         if self.generation != Some(snapshot.generation) {
             // A freshly built model: adopt its parameters and reframe.
@@ -199,6 +214,9 @@ impl Panel {
         if p.multiple_flow {
             changed |= slider(ui, &mut p.flow_exponent, 0.5..=6.0, false, "Flow concentration");
         }
+        if self.volcanic {
+            changed |= slider(ui, &mut p.eruption_scale, 0.0..=3.0, false, "Eruption rate x");
+        }
         changed |= slider(ui, &mut p.isostasy, 0.0..=1.0, false, "Isostatic rebound");
         let mut inland = p.inland_lowering * 1.0e6;
         changed |= slider(ui, &mut inland, 0.0..=20.0, false, "Interior lowering (m/Myr)");
@@ -273,6 +291,12 @@ impl Panel {
             ui.label("Sediment cover");
             ui.label(format!("{:.2} m on average", s.mean_cover));
             ui.end_row();
+            if self.volcanic {
+                ui.label("Lava erupted");
+                let state = if s.erupting { ", erupting" } else { "" };
+                ui.label(format!("{:.0} km3{state}", s.lava_erupted * 1.0e-9));
+                ui.end_row();
+            }
             ui.label("Sediment out");
             ui.label(format!("{:.1} km3/Myr", s.sediment_export * 1.0e-3));
             ui.end_row();
@@ -336,7 +360,7 @@ struct Gfx {
 }
 
 impl Gfx {
-    fn new(event_loop: &ActiveEventLoop) -> Self {
+    fn new(event_loop: &ActiveEventLoop, scenario: Scenario) -> Self {
         let attributes = Window::default_attributes()
             .with_title("Landscape evolution")
             .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 880.0));
@@ -365,7 +389,7 @@ impl Gfx {
             painter.max_texture_side(),
         );
 
-        let panel = Panel::new(Scenario::Escarpment, 256);
+        let panel = Panel::new(scenario, 256);
         let wake = ctx.clone();
         let sim = Sim::spawn(panel.scenario, panel.size, panel.seed, move || wake.request_repaint());
         sim.send(Command::StopAt(panel.stop_at_myr * 1.0e6));
@@ -425,15 +449,16 @@ impl Gfx {
     }
 }
 
-#[derive(Default)]
 struct App {
+    /// Scenario to open with.
+    scenario: Scenario,
     gfx: Option<Gfx>,
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_none() {
-            self.gfx = Some(Gfx::new(event_loop));
+            self.gfx = Some(Gfx::new(event_loop, self.scenario));
         }
     }
 
@@ -465,15 +490,10 @@ impl ApplicationHandler for App {
 
 /// Run a scenario without a window and save one rendered frame.
 ///
-/// Arguments: `<png path> [escarpment|belt|block] [steps] [grid size]`.
+/// Arguments: `<png path> [escarpment|lava|belt|block] [steps] [grid size]`.
 fn capture(args: &[String]) {
     let path = args.first().expect("usage: --capture <png> [scenario] [steps] [size]");
-    let scenario = match args.get(1).map(String::as_str).unwrap_or("escarpment") {
-        "escarpment" => Scenario::Escarpment,
-        "belt" => Scenario::MountainBelt,
-        "block" => Scenario::UpliftingBlock,
-        other => panic!("unknown scenario {other:?}: use escarpment, belt or block"),
-    };
+    let scenario = parse_scenario(args.get(1).map(String::as_str).unwrap_or("escarpment"));
     let steps: usize = args.get(2).map_or(1000, |s| s.parse().expect("steps"));
     let size: usize = args.get(3).map_or(256, |s| s.parse().expect("size"));
 

@@ -35,6 +35,8 @@ pub struct Snapshot {
     pub dx: f64,
     pub time: f64,
     pub running: bool,
+    /// Whether the scenario has a volcanic episode.
+    pub volcanic: bool,
     pub stats: Stats,
     /// Smoothed wall-clock cost of one step.
     pub step_ms: f32,
@@ -71,6 +73,7 @@ impl Snapshot {
             dx: model.grid.dx,
             time: model.time,
             running,
+            volcanic: model.volcanism.is_some(),
             stats: model.stats(),
             step_ms,
             cells,

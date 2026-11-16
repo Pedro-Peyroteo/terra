@@ -23,6 +23,7 @@
 //! Units are metres and years throughout.
 
 pub mod flow;
+pub mod lava;
 pub mod model;
 pub mod noise;
 pub mod scenario;
@@ -31,7 +32,8 @@ pub mod strat;
 pub use flow::Flow;
 pub use model::{Model, Params, Stats};
 pub use scenario::Scenario;
-pub use strat::{Bed, Cover, Layer, Material, Stratigraphy};
+pub use lava::{Fissure, Volcanism};
+pub use strat::{Bed, Cover, Dyke, Layer, Material, Stratigraphy};
 
 /// Reference drainage area (1 square km) used to normalise the stream-power law, so
 /// erodibility has units of m/yr regardless of the exponent `m`.

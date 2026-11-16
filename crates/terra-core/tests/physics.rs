@@ -2,7 +2,7 @@
 
 use terra_core::flow::{Flow, Routing};
 use terra_core::model::diffuse;
-use terra_core::{noise, Grid, Model, Params, Scenario, Stratigraphy, A0};
+use terra_core::{noise, Dyke, Grid, Material, Model, Params, Scenario, Stratigraphy, A0};
 
 fn block(n: usize, slope_exponent: f64, diffusivity: f64) -> Model {
     let grid = Grid::new(n, n, 200.0);
@@ -303,13 +303,17 @@ fn lakes_trap_sediment_until_they_are_full() {
     let mut without = build(0.0);
     let lakes = |model: &Model| model.flow.lake.iter().filter(|&&l| l).count();
     assert!(lakes(&with) > 50, "the trench should start flooded");
-    // The upstream end of the trench, where the river enters and drops its load.
-    let inlet = with.grid.idx(30, 3);
+    // Where the fill is thick enough to count, it shows as sediment.
     let mut shown_as_sediment = false;
     for _ in 0..25 {
         with.step();
         without.step();
-        shown_as_sediment |= with.material[inlet] == with.strat.sediment;
+        for i in 0..with.grid.len() {
+            if with.cover.total(i) > 6.0 {
+                assert_eq!(with.material[i], with.strat.sediment);
+                shown_as_sediment = true;
+            }
+        }
         for i in 0..with.grid.len() {
             if with.flow.lake[i] {
                 assert!(with.z[i] <= with.flow.filled[i] + 1.0e-9, "cell {i} was overfilled");
@@ -319,7 +323,7 @@ fn lakes_trap_sediment_until_they_are_full() {
     assert!(trench(&with) > 100.0, "sediment in the trench: {} m in total", trench(&with));
     assert_eq!(trench(&without), 0.0);
     assert!(lakes(&with) < lakes(&without), "{} vs {}", lakes(&with), lakes(&without));
-    assert!(shown_as_sediment, "the delta at the inlet should show as sediment");
+    assert!(shown_as_sediment, "the trench fill should grow thick enough to show as sediment");
 }
 
 /// The sea never moves; an inland outlet rises with rebound and wears down at
@@ -614,4 +618,125 @@ fn steady_state_with_shared_flow_and_deposition() {
             "cell {i}: weighted slope {mean_slope} vs predicted {expected}"
         );
     }
+}
+/// With erosion switched off, every cubic metre erupted is either in a lava
+/// bed on the map or was counted as flowing off it.
+#[test]
+fn eruptions_build_lava_beds_and_conserve_volume() {
+    let mut model = Scenario::LavaPlateau.build(64, 64, 4);
+    model.params.k_scale = 0.0;
+    model.params.diffusivity = 0.0;
+    model.params.isostasy = 0.0;
+    model.params.inland_lowering = 0.0;
+    let (lava, end, rate, start) = {
+        let v = model.volcanism.as_ref().unwrap();
+        (v.lava, v.end, v.rate, v.start)
+    };
+    assert!(!model.stats().erupting);
+    let mut seen_erupting = false;
+    while model.time < end + 4.0 * model.params.dt {
+        model.step();
+        seen_erupting |= model.stats().erupting;
+    }
+    assert!(seen_erupting);
+    assert!(!model.stats().erupting, "the episode is over");
+
+    let cell_area = model.grid.dx * model.grid.dx;
+    let episode = model.volcanism.as_ref().unwrap();
+    let on_the_map: f64 = (0..model.grid.len())
+        .filter(|&i| !model.base_level[i])
+        .flat_map(|i| model.cover.beds(i).iter())
+        .filter(|bed| bed.material == lava)
+        .map(|bed| bed.thickness)
+        .sum::<f64>()
+        * cell_area;
+    // Feeder dykes turn the lava they cut into dyke rock, so count that too.
+    let dyke = episode.dyke.unwrap();
+    let in_dykes: f64 = (0..model.grid.len())
+        .filter(|&i| !model.base_level[i])
+        .flat_map(|i| model.cover.beds(i).iter())
+        .filter(|bed| bed.material == dyke)
+        .map(|bed| bed.thickness)
+        .sum::<f64>()
+        * cell_area;
+    let accounted = on_the_map + in_dykes + episode.lost;
+    assert!((accounted / episode.erupted - 1.0).abs() < 1.0e-9, "{accounted} of {}", episode.erupted);
+    // All that was due has erupted, to within one flow unit.
+    let due = rate * (end - start);
+    assert!((episode.erupted - due).abs() <= episode.flow_volume);
+    assert!(on_the_map > 0.3 * episode.erupted, "a good share of the lava should stay on the map");
+
+    // The plain is buried: lava at the surface nearly everywhere, and every
+    // fissure has left its feeder dyke.
+    let buried = model.material.iter().filter(|&&m| m == lava).count();
+    assert!(buried > model.grid.len() * 9 / 10, "only {buried} cells show lava");
+    assert_eq!(model.strat.dykes.len(), episode.fissures.len());
+}
+
+/// New lava weighs the plate down: with nothing eroding, the rock sinks by
+/// the compensation factor times the mean thickness of lava added.
+#[test]
+fn the_plate_sinks_under_the_weight_of_lava() {
+    let mut model = Scenario::LavaPlateau.build(64, 64, 4);
+    model.params.k_scale = 0.0;
+    model.params.diffusivity = 0.0;
+    model.params.inland_lowering = 0.0;
+    model.params.isostasy = 0.8;
+    let mut loaded = 0.0;
+    let mut last = 0.0;
+    for _ in 0..100 {
+        model.step();
+        loaded += last; // each step's load is felt in the next step
+        last = model.lava_added;
+    }
+    assert!(loaded > 100.0, "the test should see real loading, got {loaded} m");
+    let cell = model.grid.idx(30, 30);
+    assert!((model.rock_uplift[cell] + 0.8 * loaded).abs() < 1.0e-6 * loaded);
+    assert!(model.rebound_rate < 0.0);
+}
+
+/// A dyke of hard rock cuts every layer, and erosion leaves it standing as
+/// a ridge above the softer rock on either side.
+#[test]
+fn a_hard_dyke_weathers_out_as_a_ridge() {
+    let grid = Grid::new(48, 48, 200.0);
+    let n = grid.len();
+    let mut z = vec![0.0; n];
+    let mut base = vec![false; n];
+    for i in 0..n {
+        let (x, y) = (i % 48, i / 48);
+        if x == 0 || y == 0 || x == 47 || y == 47 {
+            base[i] = true;
+        } else {
+            z[i] = 1.0 + noise::white(x, y, 3);
+        }
+    }
+    let mut strat = Stratigraphy::uniform(4.0e-3);
+    let hard = strat.add_material(Material::new("Dolerite", 0.4e-3, [0.1, 0.2, 0.2]));
+    let dyke = Dyke { from: (2000.0, 1400.0), to: (7400.0, 8200.0), half_width: 0.0, material: hard };
+    strat.dykes.push(dyke);
+    let params =
+        Params { dt: 10_000.0, diffusivity: 0.0, uplift_rate: 2.0e-4, ..Params::default() };
+    let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
+    for _ in 0..400 {
+        model.step();
+    }
+
+    let position = |i: usize| ((i % 48) as f64 * 200.0, (i / 48) as f64 * 200.0);
+    let on_dyke: Vec<usize> =
+        (0..n).filter(|&i| dyke.distance(position(i).0, position(i).1) < 100.0).collect();
+    assert!(on_dyke.len() > 30, "the dyke should cross many cells, got {}", on_dyke.len());
+    let mut higher = 0;
+    for &i in &on_dyke {
+        assert_eq!(model.material[i], hard);
+        // Compare with the ground three cells away on either side.
+        let (x, y) = (i % 48, i / 48);
+        let beside = 0.5 * (model.z[model.grid.idx(x + 3, y)] + model.z[model.grid.idx(x - 3, y)]);
+        higher += (model.z[i] > beside) as usize;
+    }
+    assert!(
+        higher * 10 >= on_dyke.len() * 9,
+        "the dyke stands above its surroundings at only {higher} of {} cells",
+        on_dyke.len()
+    );
 }

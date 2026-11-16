@@ -32,6 +32,36 @@ pub struct Layer {
     pub base: f64,
 }
 
+/// A dyke: a steep sheet of intruded rock, here vertical, cutting through
+/// every bedrock layer along a line on the map.
+#[derive(Clone, Copy, Debug)]
+pub struct Dyke {
+    /// End points of its trace on the map, metres.
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    /// Half its width, metres. Real dykes are far thinner than a grid cell;
+    /// a dyke always occupies at least the cells its trace passes through.
+    pub half_width: f64,
+    /// Index into [`Stratigraphy::materials`].
+    pub material: u8,
+}
+
+impl Dyke {
+    /// Distance from the map point `(x, y)` to the dyke's trace, metres.
+    pub fn distance(&self, x: f64, y: f64) -> f64 {
+        let (ax, ay) = self.from;
+        let (bx, by) = (self.to.0 - ax, self.to.1 - ay);
+        let length2 = bx * bx + by * by;
+        let along = if length2 > 0.0 {
+            (((x - ax) * bx + (y - ay) * by) / length2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (px, py) = (ax + along * bx - x, ay + along * by - y);
+        (px * px + py * py).sqrt()
+    }
+}
+
 /// The materials in play and the bedrock layers built from them.
 #[derive(Clone, Debug)]
 pub struct Stratigraphy {
@@ -42,6 +72,8 @@ pub struct Stratigraphy {
     pub dip: (f64, f64),
     /// The material that hillslope debris and river deposits are made of.
     pub sediment: u8,
+    /// Dykes cutting the bedrock.
+    pub dykes: Vec<Dyke>,
 }
 
 /// Pale yellow, the usual map colour for young river deposits.
@@ -65,7 +97,7 @@ impl Stratigraphy {
         let weakest = materials.iter().map(|m| m.erodibility).fold(0.0, f64::max);
         let sediment = materials.len() as u8;
         materials.push(Material::new("Sediment", 2.0 * weakest, SEDIMENT_COLOR));
-        Self { materials, layers, dip: (0.0, 0.0), sediment }
+        Self { materials, layers, dip: (0.0, 0.0), sediment, dykes: Vec::new() }
     }
 
     /// One material per layer, top down: `(name, base, erodibility, colour)`.
@@ -110,6 +142,33 @@ impl Stratigraphy {
         } else {
             self.layers[layer].base + self.dip.0 * x + self.dip.1 * y
         }
+    }
+
+    /// Add a material and return its index.
+    pub fn add_material(&mut self, material: Material) -> u8 {
+        assert!(self.materials.len() < 255, "too many materials");
+        self.materials.push(material);
+        (self.materials.len() - 1) as u8
+    }
+
+    /// The bedrock unit found just beneath rock-frame elevation `h` at map
+    /// position `(x, y)`: its material and the rock-frame elevation of its
+    /// base (negative infinity if it goes down without limit). `intrusion` is
+    /// the material of a dyke cutting this column, if there is one; a dyke
+    /// replaces the whole column.
+    #[inline]
+    pub fn unit_below(&self, h: f64, x: f64, y: f64, intrusion: Option<u8>) -> (u8, f64) {
+        if let Some(material) = intrusion {
+            return (material, f64::NEG_INFINITY);
+        }
+        let shift = self.dip.0 * x + self.dip.1 * y;
+        let last = self.layers.len() - 1;
+        for layer in &self.layers[..last] {
+            if h > layer.base + shift {
+                return (layer.material, layer.base + shift);
+            }
+        }
+        (self.layers[last].material, f64::NEG_INFINITY)
     }
 
     /// Bedrock material at rock-frame elevation `h` and position `(x, y)`.
@@ -165,6 +224,15 @@ impl Cover {
         match self.beds[i].last_mut() {
             Some(top) if top.material == material => top.thickness += thickness,
             _ => self.beds[i].push(Bed { material, thickness }),
+        }
+    }
+
+    /// Turn everything deposited on cell `i` into `material`, as when a dyke
+    /// cuts up through a pile of lava.
+    pub fn replace(&mut self, i: usize, material: u8) {
+        if self.total[i] > 0.0 {
+            self.beds[i].clear();
+            self.beds[i].push(Bed { material, thickness: self.total[i] });
         }
     }
 
@@ -226,6 +294,37 @@ mod tests {
         let s = layers();
         assert_eq!(s.sediment, 3);
         assert_eq!(s.materials[3].erodibility, 6.0);
+    }
+
+    #[test]
+    fn the_unit_below_an_elevation_stops_at_the_next_boundary() {
+        let s = layers().with_dip(0.1, 0.0);
+        assert_eq!(s.unit_below(1500.0, 0.0, 0.0, None), (0, 1000.0));
+        // Exactly on a boundary, the unit below is the next one down.
+        assert_eq!(s.unit_below(1000.0, 0.0, 0.0, None), (1, 800.0));
+        // 1 km east the boundaries are 100 m higher.
+        assert_eq!(s.unit_below(950.0, 1000.0, 0.0, None), (1, 900.0));
+        assert_eq!(s.unit_below(-5.0, 0.0, 0.0, None), (2, f64::NEG_INFINITY));
+        // A dyke replaces the whole column.
+        assert_eq!(s.unit_below(1500.0, 0.0, 0.0, Some(7)), (7, f64::NEG_INFINITY));
+    }
+
+    #[test]
+    fn distance_to_a_dyke_is_measured_to_its_trace() {
+        let dyke = Dyke { from: (0.0, 0.0), to: (1000.0, 0.0), half_width: 10.0, material: 0 };
+        assert_eq!(dyke.distance(500.0, 30.0), 30.0);
+        assert_eq!(dyke.distance(-40.0, 30.0), 50.0);
+        assert_eq!(dyke.distance(1300.0, 400.0), 500.0);
+    }
+
+    #[test]
+    fn replacing_cover_keeps_its_thickness() {
+        let mut cover = Cover::new(1);
+        cover.deposit(0, 3, 2.0);
+        cover.deposit(0, 4, 5.0);
+        cover.replace(0, 9);
+        assert_eq!(cover.beds(0), &[Bed { material: 9, thickness: 7.0 }]);
+        assert_eq!(cover.total(0), 7.0);
     }
 
     #[test]

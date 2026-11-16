@@ -14,6 +14,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let scenario = match args.first().map(String::as_str).unwrap_or("escarpment") {
         "escarpment" => Scenario::Escarpment,
+        "lava" => Scenario::LavaPlateau,
         "belt" => Scenario::MountainBelt,
         "block" => Scenario::UpliftingBlock,
         other => panic!("unknown scenario {other:?}: use escarpment, belt or block"),
@@ -50,7 +51,7 @@ fn main() {
         let s = model.stats();
         println!(
             "{:8.2} Myr  elev {:6.0}..{:6.0} m (mean {:6.0})  erosion {:7.2} m/Myr  \
-             lakes {:5.2}%  sediment {:6.2} m  solver passes {}",
+             lakes {:5.2}%  cover {:7.2} m  passes {}  lava {:6.0} km3",
             model.time / 1.0e6,
             s.min_elevation,
             s.max_elevation,
@@ -59,6 +60,7 @@ fn main() {
             s.lake_fraction * 100.0,
             s.mean_cover,
             s.solver_passes,
+            s.lava_erupted * 1.0e-9,
         );
         write_png(&model, &format!("out/{tag}_{frame}.png"));
     }

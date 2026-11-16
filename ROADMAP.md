@@ -33,11 +33,19 @@ against known solutions.
   brings it within about 10%. The solver's update is checked exactly, cell
   by cell, in this mode.
 
+- **Slice 4: volcanism.** Eruptions are emplaced as flow units that run
+  downhill from fissures, leave a set thickness, spill sideways, and pond
+  level in hollows (residual-thickness flow models: MOLASSES, Connor et al.
+  2012; DOWNFLOW, Favalli et al. 2005). Flows freeze into beds in the rock
+  columns. Dykes cut the whole column, and each fissure leaves a feeder dyke;
+  sills are ordinary layers. The weight of new lava sinks the plate. A new
+  scenario, the lava plateau, buries a sedimentary plain about 1 km deep and
+  then lets rivers cut it up. Also fixed: rivers beside a lake could cut
+  below the lake's water level, and the sediment solver needed one sweep per
+  lake cell along a flow path.
+
 ## Slices
 
-4. **Volcanism.** Lava flows from vents and fissures that pond and freeze into
-   new hard beds; dykes and sills as resistant intrusions; a pre-lava start for
-   the escarpment scenario.
 5. **Bending lithosphere.** Thin elastic plate flexure in place of rigid-plate
    rebound, including the load of lava and sediment.
 6. **Climate.** Rain shadow from mountains (linear orographic model, Smith &
@@ -61,7 +69,9 @@ against known solutions.
   threshold drainage area for channels, with hillslope processes above it,
   would set valley spacing physically.
 - Cliff collapse and landslides above a threshold slope.
-- Faults and lateral tectonic motion.
+- Faults and lateral tectonic motion, and a sea that floods land lowered
+  below sea level: together these would let the lava plateau rift and
+  become the escarpment scenario's starting point.
 - Painting uplift and rock with the mouse.
 - Recording time-lapses; saving and loading runs.
 
@@ -70,6 +80,17 @@ against known solutions.
 - Rock resistances in the scenarios are plausible relative values, tuned so
   erosion rates fall in a realistic range. They are not measurements.
 - Cliffs are smaller than a grid cell, so walls appear as steep slopes.
+- Lava flows are not cooled or slowed: a flow unit stops only when it runs
+  out of lava, so its reach is set by the volume it is given (scaled to the
+  map here). Flows are about three cells wide whatever the cell size.
+- The lava plateau and the escarpment are still separate scenarios. Joining
+  them needs the continent to rift, which needs faulting and a sea that can
+  flood newly lowered land (backlog).
+- With a rigid plate, the weight of the lava pile sinks the whole map evenly,
+  including its thin southern margin, which ends up several hundred metres
+  lower than it started. Slice 5 addresses this.
+- Dykes are real but hard to see in the lava plateau: they are the same
+  colour family as the basalt they cut and are buried by later flows.
 - Sediment that reaches the sea or an inland map edge leaves the model. There
   is no offshore deposition, so coasts do not build out.
 - Sediment only accumulates where the land is not rising. The escarpment
@@ -88,5 +109,6 @@ against known solutions.
   heterogeneity, a hillslope length).
 - The mountain-belt scenario has had less scrutiny than the escarpment one.
 - Speed: with river sediment and shared flow on, a step takes about 40 ms at
-  256 x 256 (25 ms with single-direction flow), in 5 to 6 solver sweeps.
+  256 x 256 (25 ms with single-direction flow), in 5 to 6 solver sweeps;
+  about 60 ms while lava is erupting.
   Before slice 1 a step at 512 x 512 took 42 ms. Not parallelised.
