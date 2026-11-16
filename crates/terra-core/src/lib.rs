@@ -22,6 +22,8 @@
 //!
 //! Units are metres and years throughout.
 
+pub mod climate;
+mod coarse;
 pub mod flexure;
 pub mod flow;
 pub mod lava;

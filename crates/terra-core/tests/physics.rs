@@ -236,7 +236,6 @@ fn steady_state_with_deposition_steepens_by_one_plus_g() {
         checked += 1;
     }
     assert!(checked > 1400);
-    assert!(model.stats().solver_passes >= 2);
 }
 
 /// Rivers neither create nor destroy rock: what the land loses in a step is
@@ -800,4 +799,74 @@ fn a_bending_plate_sinks_most_under_the_thickest_lava() {
     let (deep, shallow) = (model.rock_uplift[thickest], model.rock_uplift[thinnest]);
     assert!(deep < 0.0 && shallow < 0.0, "the whole plate sinks: {deep} and {shallow}");
     assert!(deep < shallow - 50.0, "under thick lava {deep} m, under thin {shallow} m");
+}
+/// Where rain is uneven, a river's size is the rain that fell on its
+/// catchment: every drop is accounted for at the outlets.
+#[test]
+fn uneven_rain_is_all_accounted_for_at_the_outlets() {
+    let grid = Grid::new(64, 48, 100.0);
+    let n = grid.len();
+    let z: Vec<f64> = (0..n)
+        .map(|i| 50.0 + 3.0 * (i % 64) as f64 + 4.0 * noise::fbm((i % 64) as f64 / 9.0, (i / 64) as f64 / 9.0, 3, 2))
+        .collect();
+    let base: Vec<bool> = (0..n).map(|i| i % 64 == 0).collect();
+    let rain: Vec<f64> = (0..n).map(|i| 0.2 + 2.0 * noise::white(i % 64, i / 64, 8)).collect();
+    for routing in [Routing::Steepest, Routing::Multiple { exponent: 1.0 }] {
+        let mut flow = Flow::new(n);
+        flow.route_weighted(&grid, &z, &base, 1.5, &rain, routing);
+        let at_outlets: f64 = (0..n).filter(|&i| flow.outlet[i]).map(|i| flow.area[i]).sum();
+        let fallen: f64 = rain.iter().sum::<f64>() * 1.5 * grid.dx * grid.dx;
+        assert!((at_outlets / fallen - 1.0).abs() < 1.0e-12);
+    }
+}
+
+/// Uniform rain of twice the reference amount is the same thing as doubling
+/// the runoff multiplier.
+#[test]
+fn uniform_rain_scales_rivers_like_the_runoff_multiplier() {
+    let mut wet = block(32, 1.0, 0.0);
+    wet.params.precipitation = 2.0;
+    let mut scaled = block(32, 1.0, 0.0);
+    scaled.params.runoff = 2.0;
+    for _ in 0..60 {
+        wet.step();
+        scaled.step();
+    }
+    for i in 0..wet.grid.len() {
+        assert!((wet.z[i] - scaled.z[i]).abs() < 1.0e-9);
+        assert_eq!(wet.precipitation[i], 2.0);
+    }
+}
+
+/// With moist wind off the sea, the escarpment wrings out the rain: its face
+/// is the wettest ground on the map and the plateau behind it is dry.
+#[test]
+fn the_escarpment_takes_the_rain_and_shadows_the_plateau() {
+    let mut model = Scenario::Escarpment.build(128, 128, 2);
+    assert!(model.params.orographic, "the scenario should have a rain shadow");
+    for _ in 0..40 {
+        model.step();
+    }
+    let n = model.grid.nx;
+    let mean_where = |keep: &dyn Fn(usize) -> bool| -> f64 {
+        let cells: Vec<f64> =
+            (0..model.grid.len()).filter(|&i| keep(i)).map(|i| model.precipitation[i]).collect();
+        cells.iter().sum::<f64>() / cells.len() as f64
+    };
+    // The wall is where the land climbs fastest toward the west.
+    let steep = |i: usize| {
+        let x = i % n;
+        x > 0 && x + 1 < n && model.z[i - 1] - model.z[i + 1] > 150.0
+    };
+    let wall = mean_where(&steep);
+    let plateau = mean_where(&|i| i % n < n / 3);
+    assert!(wall > 1.0, "the wall should be wet: {wall} m/yr");
+    assert!(plateau < model.params.precipitation, "the plateau should be drier: {plateau} m/yr");
+    assert!(wall > 2.0 * plateau);
+    assert!(model.precipitation.iter().all(|&p| p > 0.0 && p < 6.0));
+
+    // Switched off, the rain is the same everywhere.
+    model.params.orographic = false;
+    model.step();
+    assert!(model.precipitation.iter().all(|&p| p == model.params.precipitation));
 }

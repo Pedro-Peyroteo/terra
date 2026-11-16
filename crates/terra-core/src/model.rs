@@ -1,5 +1,6 @@
 //! The landscape model: state, parameters and the time step.
 
+use crate::climate::{Atmosphere, Orography, Rain, REFERENCE_PRECIPITATION};
 use crate::flexure::Flexure;
 use crate::flow::{Flow, Routing};
 use crate::lava::Volcanism;
@@ -13,6 +14,10 @@ pub const SEA_LEVEL: f64 = 0.0;
 /// material is at the surface; what lies beneath shows through, as on a
 /// geological map. It does not affect the physics.
 pub const VISIBLE_COVER: f64 = 5.0;
+
+/// Least runoff a cell is credited with when working out how much of its
+/// sediment load settles, as a fraction of the reference rainfall.
+const MIN_RUNOFF: f64 = 1.0e-3;
 
 /// Marks a cell that no dyke cuts.
 const NO_INTRUSION: u8 = u8::MAX;
@@ -68,6 +73,20 @@ pub struct Params {
     /// Multiplier on the eruption rate of the scenario's volcanic episode;
     /// 0 keeps the volcanoes quiet.
     pub eruption_scale: f64,
+    /// Rain that falls regardless of terrain, m/yr. Rock erodibilities are
+    /// calibrated for 1 m/yr.
+    pub precipitation: f64,
+    /// Let mountains shape the rain: wet where the wind climbs, dry in the
+    /// lee (see [`crate::climate`]). Off, rain is uniform.
+    pub orographic: bool,
+    /// Speed of the rain-bearing wind, m/s.
+    pub wind_speed: f64,
+    /// Compass bearing the rain-bearing wind blows from, degrees.
+    pub wind_from: f64,
+    /// Fraction of the time that rain-bearing weather prevails. It scales
+    /// how strongly terrain redistributes the rain, and is a calibration
+    /// setting rather than a measured one.
+    pub storm_fraction: f64,
 }
 
 impl Default for Params {
@@ -87,6 +106,11 @@ impl Default for Params {
             multiple_flow: false,
             flow_exponent: 1.0,
             eruption_scale: 1.0,
+            precipitation: REFERENCE_PRECIPITATION,
+            orographic: false,
+            wind_speed: 10.0,
+            wind_from: 90.0,
+            storm_fraction: 0.05,
         }
     }
 }
@@ -111,6 +135,10 @@ pub struct Stats {
     /// the map, m/yr (negative is sinking).
     pub rebound_min: f64,
     pub rebound_max: f64,
+    /// Least, mean and greatest precipitation over the map, m/yr.
+    pub rain_min: f64,
+    pub rain_mean: f64,
+    pub rain_max: f64,
     /// Lava erupted so far, cubic metres.
     pub lava_erupted: f64,
     /// Whether lava erupted during the last step.
@@ -218,12 +246,17 @@ pub struct Model {
     pub solver_passes: usize,
     /// The scenario's volcanic episode, if it has one.
     pub volcanism: Option<Volcanism>,
+    /// Long-term mean precipitation at each cell, m/yr.
+    pub precipitation: Vec<f64>,
+    /// The air during rain-bearing weather.
+    pub air: Atmosphere,
     /// Mean thickness of lava added over the land in the last step, m.
     pub lava_added: f64,
 
     /// For each cell, the material of the dyke cutting it, or `NO_INTRUSION`.
     intrusion: Vec<u8>,
     lava_gain: Vec<f64>,
+    orography: Orography,
     flexure: Flexure,
     /// Rate at which rock was removed from each cell in the last step, m/yr.
     unloading: Vec<f64>,
@@ -276,9 +309,12 @@ impl Model {
             sediment_flux: vec![0.0; n],
             solver_passes: 0,
             volcanism: None,
+            precipitation: vec![REFERENCE_PRECIPITATION; n],
+            air: Atmosphere::default(),
             lava_added: 0.0,
             intrusion: vec![NO_INTRUSION; n],
             lava_gain: vec![0.0; n],
+            orography: Orography::new(&grid),
             flexure: Flexure::new(&grid),
             unloading: vec![0.0; n],
             scratch: vec![0.0; n],
@@ -421,14 +457,39 @@ impl Model {
         self.route();
     }
 
-    /// Route flow over the current surface.
+    /// Work out the rain over the current surface, then route it.
     fn route(&mut self) {
-        let routing = if self.params.multiple_flow {
-            Routing::Multiple { exponent: self.params.flow_exponent }
+        let p = &self.params;
+        if p.orographic {
+            let rain = Rain {
+                background: p.precipitation,
+                wind_speed: p.wind_speed,
+                wind_from: p.wind_from,
+                storm_fraction: p.storm_fraction,
+            };
+            self.orography.precipitation(
+                &self.grid,
+                &self.z,
+                &rain,
+                &self.air,
+                &mut self.precipitation,
+            );
+        } else {
+            self.precipitation.fill(p.precipitation);
+        }
+        let routing = if p.multiple_flow {
+            Routing::Multiple { exponent: p.flow_exponent }
         } else {
             Routing::Steepest
         };
-        self.flow.route(&self.grid, &self.z, &self.base_level, self.params.runoff, routing);
+        self.flow.route_weighted(
+            &self.grid,
+            &self.z,
+            &self.base_level,
+            p.runoff / REFERENCE_PRECIPITATION,
+            &self.precipitation,
+            routing,
+        );
     }
 
     /// Advance the model by `params.dt` years.
@@ -631,81 +692,54 @@ impl Model {
                     node.kind = NodeKind::River;
                     (node.cap, node.rate) = (first.1, rate(first.0));
                     (node.cap_below, node.rate_below) = (second.1, rate(second.0));
-                    node.gain = deposition * cell_area / self.flow.area[i];
+                    // Where no rain falls at all a cell has no water to carry
+                    // sediment; treat it as having a trickle so the share
+                    // that settles stays finite.
+                    let discharge = self.flow.area[i].max(MIN_RUNOFF * cell_area);
+                    node.gain = deposition * cell_area / discharge;
                 }
             }
             self.nodes.push(node);
         }
 
         self.solver_passes = 0;
-        for pass in 0..MAX_SEDIMENT_PASSES {
+        for _ in 0..MAX_SEDIMENT_PASSES {
             self.solver_passes += 1;
-            let mut worst: f64 = 0.0;
             // Outlets upstream: each cell sees the new elevations of the
-            // cells below it and the sediment that reached it last sweep.
+            // cells below it, and the sediment that reached it in the last
+            // downstream sweep.
             for k in 0..count {
-                let node = self.nodes[k];
-                let arriving = node.inflow.max(0.0);
-                let z_new = match node.kind {
-                    // Outlets do not move, and lakes are settled in the
-                    // downstream sweep below.
-                    NodeKind::Fixed | NodeKind::Lake => continue,
-                    // Yuan et al.'s update, rearranged: deposition raises the
-                    // level the river starts cutting from and slows the cut.
-                    NodeKind::River => {
-                        let mut below = [(0.0, 0.0); 8];
-                        let links = node.drops as usize;
-                        for (slot, drop) in
-                            self.drops[node.first_drop as usize..][..links].iter().enumerate()
-                        {
-                            below[slot] = (self.nodes[drop.to as usize].level(), drop.pull);
-                        }
-                        let below = &below[..links];
-                        let start = node.top + node.gain * arriving / (1.0 + node.gain);
-                        let time = dt / (1.0 + node.gain);
-                        let base = node.top - node.cap;
-                        let first = time_to_cut(start, base, node.rate, below, n);
-                        if first >= time {
-                            // The top unit outlasts the step.
-                            solve_incision(start, node.rate * time, below, n)
-                        } else if time_to_cut(base, base - node.cap_below, node.rate_below, below, n)
-                            >= time - first
-                        {
-                            // So does the one beneath it.
-                            solve_incision(base, node.rate_below * (time - first), below, n)
-                        } else {
-                            let i = self.flow.stack[k] as usize;
-                            self.cut_column(i, node.top, start, below, time)
-                        }
-                    }
-                };
-                worst = worst.max((z_new - node.z).abs());
-                self.nodes[k].z = z_new;
+                if let Some(z) = self.settle(k, dt) {
+                    self.nodes[k].z = z;
+                }
             }
-
             // Headwaters downstream: pass each cell's net lowering, plus what
-            // it received, down its links.
+            // it received, down its links. By the time a cell is reached
+            // everything upstream of it has been counted, so it is settled
+            // again with its sediment supply now exact. Where most of the
+            // supply settles (lakes, very dry ground) this is what lets a
+            // long chain of cells be resolved in one pass rather than one
+            // cell per pass.
             for node in &mut self.nodes {
                 node.inflow = 0.0;
             }
+            let mut worst: f64 = 0.0;
             for k in (0..count).rev() {
-                let mut node = self.nodes[k];
-                if transport && node.kind == NodeKind::Lake {
-                    // Standing water: no incision, and arriving sediment
-                    // settles until the lake is full. Everything upstream
-                    // has been counted by now, so this is settled in one go
-                    // however long the chain of lake cells.
-                    node.z = node.top + node.inflow.max(0.0).min(node.cap);
-                    worst = worst.max((node.z - self.nodes[k].z).abs());
-                    self.nodes[k].z = node.z;
+                if transport {
+                    if let Some(z) = self.settle(k, dt) {
+                        worst = worst.max((z - self.nodes[k].z).abs());
+                        self.nodes[k].z = z;
+                    }
                 }
+                let node = self.nodes[k];
                 let carried = node.inflow + node.top - node.z;
                 for d in node.first_drop as usize..node.first_drop as usize + node.drops as usize {
                     let drop = self.drops[d];
                     self.nodes[drop.to as usize].inflow += carried * drop.share;
                 }
             }
-            if !transport || (pass > 0 && worst < SEDIMENT_TOLERANCE) {
+            // Done when the second look changed nothing that matters.
+            if !transport || worst < SEDIMENT_TOLERANCE {
                 break;
             }
         }
@@ -727,6 +761,49 @@ impl Model {
                 self.cover.deposit(i, self.strat.sediment, -lowering);
             } else if lowering > 0.0 {
                 self.cover.erode(i, lowering);
+            }
+        }
+    }
+
+    /// New surface for the cell at place `k` in the drainage order, given the
+    /// present estimates of the cells below it and of the sediment reaching
+    /// it. `None` for an outlet, which the rivers do not move.
+    fn settle(&self, k: usize, dt: f64) -> Option<f64> {
+        let n = self.params.n;
+        let node = self.nodes[k];
+        let arriving = node.inflow.max(0.0);
+        match node.kind {
+            NodeKind::Fixed => None,
+            // Standing water: no incision, and arriving sediment settles
+            // until the lake is full.
+            NodeKind::Lake => Some(node.top + arriving.min(node.cap)),
+            // Yuan et al.'s update, rearranged: deposition raises the level
+            // the river starts cutting from and slows the cut.
+            NodeKind::River => {
+                let mut below = [(0.0, 0.0); 8];
+                let links = node.drops as usize;
+                for (slot, drop) in
+                    self.drops[node.first_drop as usize..][..links].iter().enumerate()
+                {
+                    below[slot] = (self.nodes[drop.to as usize].level(), drop.pull);
+                }
+                let below = &below[..links];
+                let start = node.top + node.gain * arriving / (1.0 + node.gain);
+                let time = dt / (1.0 + node.gain);
+                let base = node.top - node.cap;
+                let first = time_to_cut(start, base, node.rate, below, n);
+                Some(if first >= time {
+                    // The top unit outlasts the step.
+                    solve_incision(start, node.rate * time, below, n)
+                } else if time_to_cut(base, base - node.cap_below, node.rate_below, below, n)
+                    >= time - first
+                {
+                    // So does the one beneath it.
+                    solve_incision(base, node.rate_below * (time - first), below, n)
+                } else {
+                    let i = self.flow.stack[k] as usize;
+                    self.cut_column(i, node.top, start, below, time)
+                })
             }
         }
     }
@@ -823,6 +900,9 @@ impl Model {
         }
         s.lake_fraction = lakes as f64 / n;
         s.solver_passes = self.solver_passes;
+        s.rain_min = self.precipitation.iter().copied().fold(f64::INFINITY, f64::min);
+        s.rain_max = self.precipitation.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        s.rain_mean = self.precipitation.iter().sum::<f64>() / n;
         s.rebound_min = self.rebound.iter().copied().fold(f64::INFINITY, f64::min);
         s.rebound_max = self.rebound.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         s.lava_erupted = self.volcanism.as_ref().map_or(0.0, |v| v.erupted);

@@ -20,6 +20,7 @@
 //! that the land beyond each edge is, on average, like the land inside it.
 //! The response is smooth, so it is solved on a coarse grid and interpolated.
 
+use crate::coarse;
 use crate::Grid;
 
 /// Young's modulus of the lithosphere, Pa.
@@ -60,7 +61,6 @@ pub struct Flexure {
     filter: Vec<f64>,
     filter_te: f64,
     coarse: Vec<f64>,
-    count: Vec<f64>,
     work: Vec<f64>,
     spectrum: Vec<f64>,
 }
@@ -84,7 +84,6 @@ impl Flexure {
             filter: vec![1.0; cx * cy],
             filter_te: f64::NAN,
             coarse: vec![0.0; cx * cy],
-            count: vec![0.0; cx * cy],
             work: vec![0.0; cx * cy],
             spectrum: vec![0.0; cx * cy],
         }
@@ -121,20 +120,7 @@ impl Flexure {
             self.filter_te = te;
         }
 
-        // Average the load onto the coarse grid.
-        self.coarse.fill(0.0);
-        self.count.fill(0.0);
-        for j in 0..ny {
-            let row = (j * cy / ny) * cx;
-            for i in 0..nx {
-                let c = row + i * cx / nx;
-                self.coarse[c] += load[j * nx + i];
-                self.count[c] += 1.0;
-            }
-        }
-        for c in 0..cx * cy {
-            self.coarse[c] /= self.count[c];
-        }
+        coarse::average(nx, ny, load, cx, cy, &mut self.coarse);
 
         // Split into cosine waves (which mirror the map at its edges), scale
         // each wave by the plate's response to it, and put them back together.
@@ -173,21 +159,7 @@ impl Flexure {
             }
         }
 
-        // Interpolate back between coarse cell centres.
-        let locate = |fine: usize, n: usize, c: usize| {
-            let u = ((fine as f64 + 0.5) * c as f64 / n as f64 - 0.5).clamp(0.0, c as f64 - 1.0);
-            let low = (u.floor() as usize).min(c.saturating_sub(2));
-            (low, (low + 1).min(c - 1), u - low as f64)
-        };
-        for j in 0..ny {
-            let (j0, j1, ty) = locate(j, ny, cy);
-            for i in 0..nx {
-                let (i0, i1, tx) = locate(i, nx, cx);
-                let north = self.coarse[j0 * cx + i0] * (1.0 - tx) + self.coarse[j0 * cx + i1] * tx;
-                let south = self.coarse[j1 * cx + i0] * (1.0 - tx) + self.coarse[j1 * cx + i1] * tx;
-                out[j * nx + i] = north * (1.0 - ty) + south * ty;
-            }
-        }
+        coarse::interpolate(cx, cy, &self.coarse, nx, ny, out);
     }
 }
 

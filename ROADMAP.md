@@ -52,11 +52,20 @@ against known solutions.
   analytic fraction wave by wave. A rigid plate and a strengthless one are
   the two ends of the same control.
 
+- **Slice 6: rain shadow.** Mountains shape the rain by the linear theory of
+  Smith & Barstad (2004): wet where the wind climbs, dry in the lee, with the
+  rain carried downwind while it forms and falls. Rivers are sized by the
+  rain that falls on their catchments. Checked against the theory's own
+  transfer function, wave by wave. The viewer gained wind controls and
+  views of rainfall, deposit thickness and plate motion. The sediment
+  solver now settles each cell in both sweep directions, which it needed
+  where nearly all sediment settles (very dry ground).
+
 ## Slices
 
-6. **Climate.** Rain shadow from mountains (linear orographic model, Smith &
-   Barstad 2004); storm statistics with an erosion threshold; later, ice and
-   sea-level change.
+6b. **Storms, ice and sea level.** The rest of the climate work: storm
+   statistics with an erosion threshold (rivers only cut above a flow
+   threshold, so rare floods matter); glaciers; sea-level change.
 7. **Validation.** Load real elevation data and compare slope-area scaling and
    elevation distributions, to calibrate rock resistance instead of guessing.
 
@@ -113,6 +122,18 @@ Agreed to come after the numbered slices.
 - The lava plateau and the escarpment are still separate scenarios. Joining
   them needs the continent to rift, which needs faulting and a sea that can
   flood newly lowered land (backlog).
+- Rain: the theory is linear and assumes gentle terrain, so it overstates
+  rain on a wall as abrupt as the escarpment. "Storm time", the fraction of
+  the time rain-bearing weather prevails, is a calibration setting: the
+  escarpment's is set so the wall gets up to about 2 m/yr and the interior
+  about 0.5, as the Drakensberg does. One wind direction, one fixed
+  atmosphere, solved on a coarse grid (at most 64 cells a side), with a
+  floor of 20 mm/yr.
+- The rain shadow speeds the escarpment's retreat, because the rain now
+  falls where the erosion is: on the default grid mean erosion reaches about
+  30 m/Myr by 150 Myr against about 15 without it, and the rim rises to about
+  3850 m. Rock resistances were calibrated under uniform rain and have not
+  been recalibrated.
 - How much the plate bends depends on its thickness against the size of the
   map: a 25 km plate spreads a load over a wavelength of about 260 km, and
   the maps are 50 to 200 km across. Measured on the default 256 x 256 grid

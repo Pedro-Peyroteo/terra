@@ -21,11 +21,21 @@ pub enum ColorMode {
     Elevation,
     Erosion,
     Plain,
+    Rainfall,
+    Deposits,
+    PlateMotion,
 }
 
 impl ColorMode {
-    pub const ALL: [ColorMode; 4] =
-        [ColorMode::Rock, ColorMode::Elevation, ColorMode::Erosion, ColorMode::Plain];
+    pub const ALL: [ColorMode; 7] = [
+        ColorMode::Rock,
+        ColorMode::Elevation,
+        ColorMode::Erosion,
+        ColorMode::Rainfall,
+        ColorMode::Deposits,
+        ColorMode::PlateMotion,
+        ColorMode::Plain,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -33,6 +43,9 @@ impl ColorMode {
             ColorMode::Elevation => "Elevation",
             ColorMode::Erosion => "Erosion rate",
             ColorMode::Plain => "Plain relief",
+            ColorMode::Rainfall => "Rainfall",
+            ColorMode::Deposits => "Deposit thickness",
+            ColorMode::PlateMotion => "Plate motion",
         }
     }
 }
@@ -132,6 +145,7 @@ struct Uniforms {
 
 struct Cells {
     texture: wgpu::Texture,
+    extras: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     nx: u32,
     ny: u32,
@@ -159,6 +173,17 @@ pub struct Terrain {
 
 impl Terrain {
     pub fn new(device: &wgpu::Device) -> Self {
+        // A per-cell data texture, read by index in the vertex shader.
+        let cell_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("terrain shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("terrain.wgsl").into()),
@@ -176,16 +201,8 @@ impl Terrain {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                cell_texture(1),
+                cell_texture(2),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -238,17 +255,21 @@ impl Terrain {
         let (nx, ny) = (snapshot.nx as u32, snapshot.ny as u32);
         let size = wgpu::Extent3d { width: nx, height: ny, depth_or_array_layers: 1 };
         if !self.cells.as_ref().is_some_and(|c| c.nx == nx && c.ny == ny) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("terrain cells"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: CELL_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+            let create = |label| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: CELL_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+            };
+            let (texture, extras) = (create("terrain cells"), create("terrain extras"));
             let view = texture.create_view(&Default::default());
+            let extras_view = extras.create_view(&Default::default());
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("terrain bind group"),
                 layout: &self.layout,
@@ -261,10 +282,15 @@ impl Terrain {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(&view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&extras_view),
+                    },
                 ],
             });
             self.cells = Some(Cells {
                 texture,
+                extras,
                 bind_group,
                 nx,
                 ny,
@@ -280,21 +306,23 @@ impl Terrain {
         for (slot, layer) in cells.layer_colors.iter_mut().zip(&snapshot.layers) {
             *slot = [layer.color[0], layer.color[1], layer.color[2], 1.0];
         }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &cells.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&snapshot.cells),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(nx * 16),
-                rows_per_image: Some(ny),
-            },
-            size,
-        );
+        for (texture, data) in [(&cells.texture, &snapshot.cells), (&cells.extras, &snapshot.extras)] {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(data),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(nx * 16),
+                    rows_per_image: Some(ny),
+                },
+                size,
+            );
+        }
     }
 
     /// Make the offscreen target `width` by `height` pixels. Returns true if

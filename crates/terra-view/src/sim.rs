@@ -43,6 +43,9 @@ pub struct Snapshot {
     /// Per cell: elevation (m), surface material index, log10 drainage area
     /// (square km), erosion rate (m/Myr).
     pub cells: Vec<[f32; 4]>,
+    /// Per cell: precipitation (m/yr), thickness of deposited cover (m),
+    /// vertical plate motion (m/Myr), unused.
+    pub extras: Vec<[f32; 4]>,
     pub params: Params,
     /// The material table: bedrock materials first, then sediment.
     pub layers: Vec<LayerInfo>,
@@ -57,6 +60,16 @@ impl Snapshot {
                     model.material[i] as f32,
                     (model.flow.area[i] / 1.0e6).max(1.0e-6).log10() as f32,
                     (model.erosion_rate[i] * 1.0e6) as f32,
+                ]
+            })
+            .collect();
+        let extras = (0..model.grid.len())
+            .map(|i| {
+                [
+                    model.precipitation[i] as f32,
+                    model.cover.total(i) as f32,
+                    (model.rebound[i] * 1.0e6) as f32,
+                    0.0,
                 ]
             })
             .collect();
@@ -77,6 +90,7 @@ impl Snapshot {
             stats: model.stats(),
             step_ms,
             cells,
+            extras,
             params: model.params.clone(),
             layers,
         }

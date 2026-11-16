@@ -51,7 +51,8 @@ fn main() {
         let s = model.stats();
         println!(
             "{:8.2} Myr  elev {:6.0}..{:6.0} m (mean {:6.0})  erosion {:7.2} m/Myr  \
-             lakes {:5.2}%  cover {:7.2} m  passes {}  lava {:6.0} km3",
+             lakes {:5.2}%  cover {:7.2} m  passes {}  lava {:6.0} km3  \
+             rain {:.2}..{:.2} (mean {:.2}) m/yr",
             model.time / 1.0e6,
             s.min_elevation,
             s.max_elevation,
@@ -61,6 +62,9 @@ fn main() {
             s.mean_cover,
             s.solver_passes,
             s.lava_erupted * 1.0e-9,
+            s.rain_min,
+            s.rain_max,
+            s.rain_mean,
         );
         write_png(&model, &format!("out/{tag}_{frame}.png"));
     }

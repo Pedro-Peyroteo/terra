@@ -140,6 +140,28 @@ impl Flow {
     /// Route flow over surface `z`. `base` marks fixed outlet cells; `runoff`
     /// scales each cell's contribution to drainage area.
     pub fn route(&mut self, grid: &Grid, z: &[f64], base: &[bool], runoff: f64, routing: Routing) {
+        self.network(grid, z, base, routing);
+        self.accumulate(grid, runoff, None);
+    }
+
+    /// As [`Flow::route`], with each cell's contribution to drainage area
+    /// scaled by `runoff` times its own entry in `rain`, so that `area`
+    /// stands for the water a river carries where rainfall is uneven.
+    pub fn route_weighted(
+        &mut self,
+        grid: &Grid,
+        z: &[f64],
+        base: &[bool],
+        runoff: f64,
+        rain: &[f64],
+        routing: Routing,
+    ) {
+        assert_eq!(rain.len(), grid.len());
+        self.network(grid, z, base, routing);
+        self.accumulate(grid, runoff, Some(rain));
+    }
+
+    fn network(&mut self, grid: &Grid, z: &[f64], base: &[bool], routing: Routing) {
         let n = grid.len();
         assert_eq!(z.len(), n);
         assert_eq!(base.len(), n);
@@ -148,7 +170,6 @@ impl Flow {
             self.lake[i] = self.filled[i] - z[i] > LAKE_TOL;
         }
         self.link(grid, routing);
-        self.accumulate(grid, runoff);
     }
 
     /// Priority-Flood+epsilon: grow inward from the outlets, always from the
@@ -302,9 +323,16 @@ impl Flow {
     }
 
     /// Pass each cell's area down its links, highest cells first.
-    fn accumulate(&mut self, grid: &Grid, runoff: f64) {
+    fn accumulate(&mut self, grid: &Grid, runoff: f64, rain: Option<&[f64]>) {
         let cell = grid.dx * grid.dx * runoff;
-        self.area.fill(cell);
+        match rain {
+            Some(rain) => {
+                for (area, weight) in self.area.iter_mut().zip(rain) {
+                    *area = cell * weight;
+                }
+            }
+            None => self.area.fill(cell),
+        }
         for k in (0..self.stack.len()).rev() {
             let i = self.stack[k] as usize;
             let area = self.area[i];

@@ -16,6 +16,8 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> u: Uniforms;
 // r: elevation (m), g: layer index, b: log10 drainage area (km²), a: erosion rate (m/Myr)
 @group(0) @binding(1) var cells: texture_2d<f32>;
+// r: precipitation (m/yr), g: deposit thickness (m), b: plate motion (m/Myr)
+@group(0) @binding(2) var extras: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -23,6 +25,8 @@ struct VsOut {
     @location(1) rock: vec3<f32>,
     // elevation (m), log10 drainage area, erosion rate
     @location(2) attrs: vec3<f32>,
+    // precipitation, deposit thickness, plate motion
+    @location(3) extra: vec3<f32>,
 };
 
 fn cell(c: vec2<i32>) -> vec4<f32> {
@@ -60,6 +64,8 @@ fn vs(@builtin(vertex_index) index: u32) -> VsOut {
     out.normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     out.rock = u.layer_colors[u32(here.y + 0.5)].rgb;
     out.attrs = vec3<f32>(here.x, here.z, here.w);
+    let hi = vec2<i32>(i32(u.grid.x) - 1, i32(u.grid.y) - 1);
+    out.extra = textureLoad(extras, clamp(c, vec2<i32>(0, 0), hi), 0).xyz;
     return out;
 }
 
@@ -88,6 +94,26 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             vec3<f32>(0.85, 0.70, 0.20), vec3<f32>(0.80, 0.15, 0.10));
     } else if mode == 3u {
         base = vec3<f32>(0.55, 0.55, 0.55);
+    } else if mode == 4u {
+        // Rainfall from 0 to 2.5 m/yr: dry tan through green to deep blue.
+        base = ramp4(in.extra.x / 2.5,
+            vec3<f32>(0.70, 0.58, 0.34), vec3<f32>(0.42, 0.60, 0.26),
+            vec3<f32>(0.12, 0.45, 0.50), vec3<f32>(0.06, 0.14, 0.55));
+    } else if mode == 5u {
+        // Deposit thickness on a log scale from 0.1 m to 1 km.
+        let t = (log(max(in.extra.y, 0.1)) / log(10.0) + 1.0) / 4.0;
+        base = ramp4(t,
+            vec3<f32>(0.30, 0.30, 0.32), vec3<f32>(0.80, 0.72, 0.36),
+            vec3<f32>(0.78, 0.40, 0.14), vec3<f32>(0.40, 0.10, 0.08));
+    } else if mode == 6u {
+        // Plate motion: sinking blue, still grey, rising red; +-20 m/Myr.
+        let t = clamp(in.extra.z / 20.0, -1.0, 1.0);
+        let still = vec3<f32>(0.55, 0.55, 0.55);
+        if t < 0.0 {
+            base = mix(still, vec3<f32>(0.10, 0.20, 0.70), -t);
+        } else {
+            base = mix(still, vec3<f32>(0.75, 0.12, 0.08), t);
+        }
     }
 
     let n = normalize(in.normal);

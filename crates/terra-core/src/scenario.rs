@@ -155,6 +155,13 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         deposition: 1.0,
         multiple_flow: true,
         flow_exponent: 1.0,
+        // Moist air comes in off the new ocean to the east.
+        orographic: true,
+        wind_from: 90.0,
+        precipitation: 0.5,
+        // Calibrated so the wall gets up to about two metres a year and
+        // the interior about half a metre, as the Drakensberg does.
+        storm_fraction: 0.008,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
@@ -301,6 +308,11 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
         deposition: 1.0,
         multiple_flow: true,
         flow_exponent: 1.0,
+        // Rain-bearing wind from the north: a wet northern flank and a
+        // rain shadow to the south.
+        orographic: true,
+        wind_from: 0.0,
+        precipitation: 0.8,
         ..Params::default()
     };
     Model::new(grid, z, base, uplift, strat, params)

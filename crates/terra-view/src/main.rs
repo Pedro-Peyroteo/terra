@@ -217,6 +217,15 @@ impl Panel {
         if self.volcanic {
             changed |= slider(ui, &mut p.eruption_scale, 0.0..=3.0, false, "Eruption rate x");
         }
+        changed |= slider(ui, &mut p.precipitation, 0.1..=3.0, false, "Rainfall (m/yr)");
+        changed |= ui.checkbox(&mut p.orographic, "Mountains shape the rain").changed();
+        if p.orographic {
+            changed |= slider(ui, &mut p.wind_from, 0.0..=360.0, false, "Wind from (deg)");
+            changed |= slider(ui, &mut p.wind_speed, 2.0..=25.0, false, "Wind speed (m/s)");
+            let mut percent = p.storm_fraction * 100.0;
+            changed |= slider(ui, &mut percent, 0.0..=20.0, false, "Storm time (%)");
+            p.storm_fraction = percent / 100.0;
+        }
         changed |= slider(ui, &mut p.isostasy, 0.0..=1.0, false, "Isostatic rebound");
         let mut rigid = p.elastic_thickness.is_infinite();
         if ui.checkbox(&mut rigid, "Rigid plate (rises and sinks as one)").changed() {
@@ -297,6 +306,12 @@ impl Panel {
             ui.end_row();
             ui.label("Mean erosion");
             ui.label(format!("{:.1} m/Myr", s.mean_erosion_rate * 1.0e6));
+            ui.end_row();
+            ui.label("Rainfall");
+            ui.label(format!(
+                "{:.2} to {:.2} m/yr, mean {:.2}",
+                s.rain_min, s.rain_max, s.rain_mean
+            ));
             ui.end_row();
             ui.label("Plate motion");
             ui.label(format!(
@@ -507,7 +522,8 @@ impl ApplicationHandler for App {
 
 /// Run a scenario without a window and save one rendered frame.
 ///
-/// Arguments: `<png path> [escarpment|lava|belt|block] [steps] [grid size]`.
+/// Arguments: `<png path> [escarpment|lava|belt|block] [steps] [grid size]
+/// [rock|elevation|erosion|rain|deposits|plate]`.
 fn capture(args: &[String]) {
     let path = args.first().expect("usage: --capture <png> [scenario] [steps] [size]");
     let scenario = parse_scenario(args.get(1).map(String::as_str).unwrap_or("escarpment"));
@@ -530,7 +546,16 @@ fn capture(args: &[String]) {
     terrain.upload(&device, &queue, &snapshot);
     terrain.resize(&device, 1280, 800);
     let camera = Camera::framing((snapshot.nx as f64 * snapshot.dx / 1000.0) as f32);
-    terrain.draw(&device, &queue, &camera, &View::default());
+    let color_mode = match args.get(4).map(String::as_str).unwrap_or("rock") {
+        "rock" => ColorMode::Rock,
+        "elevation" => ColorMode::Elevation,
+        "erosion" => ColorMode::Erosion,
+        "rain" => ColorMode::Rainfall,
+        "deposits" => ColorMode::Deposits,
+        "plate" => ColorMode::PlateMotion,
+        other => panic!("unknown colour mode {other:?}"),
+    };
+    terrain.draw(&device, &queue, &camera, &View { color_mode, ..View::default() });
     let (width, height, pixels) = terrain.read_pixels(&device, &queue).expect("read frame");
 
     if let Some(dir) = std::path::Path::new(path).parent() {
