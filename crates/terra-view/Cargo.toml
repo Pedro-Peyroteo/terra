@@ -1,0 +1,17 @@
+﻿[package]
+name = "terra-view"
+edition.workspace = true
+version.workspace = true
+description = "Interactive 3D viewer for the terra-core landscape evolution model"
+
+[dependencies]
+terra-core = { path = "../terra-core" }
+# Fonts are opt-in: without `default_fonts` every glyph draws as a box.
+egui = { version = "0.37", features = ["default_fonts"] }
+egui-wgpu = { version = "0.37", features = ["winit"] }
+egui-winit = { version = "0.37", default-features = false }
+winit = "0.30"
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.34"
+pollster = "1"
+png = "0.17"

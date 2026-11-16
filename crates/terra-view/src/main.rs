@@ -1,0 +1,499 @@
+//! Interactive viewer for the landscape evolution model.
+//!
+//! ```text
+//! cargo run --release -p terra-view
+//! cargo run --release -p terra-view -- --capture out/view.png escarpment 1000 256
+//! ```
+
+mod sim;
+mod terrain;
+
+use egui_wgpu::wgpu;
+use sim::{Command, LayerInfo, Sim, Snapshot};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use terra_core::{Params, Scenario, Stats};
+use terrain::{Camera, ColorMode, Terrain, View};
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::{Window, WindowId};
+
+const GRID_SIZES: [usize; 3] = [128, 256, 512];
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--capture") {
+        capture(&args[1..]);
+        return;
+    }
+    let event_loop = EventLoop::new().expect("create event loop");
+    event_loop.run_app(&mut App::default()).expect("run event loop");
+}
+
+/// A sensible end point for each scenario's story, in Myr.
+fn default_stop(scenario: Scenario) -> f64 {
+    match scenario {
+        Scenario::Escarpment => 150.0,
+        Scenario::MountainBelt => 30.0,
+        Scenario::UpliftingBlock => 20.0,
+    }
+}
+
+/// What the control panel shows and edits.
+struct Panel {
+    scenario: Scenario,
+    size: usize,
+    seed: u64,
+    stop_at_myr: f64,
+
+    // Mirrors of simulation state, refreshed from snapshots.
+    generation: Option<u64>,
+    params: Params,
+    layers: Vec<LayerInfo>,
+    time: f64,
+    running: bool,
+    stats: Stats,
+    step_ms: f32,
+    extent_km: f32,
+
+    view: View,
+    camera: Camera,
+    viewport_px: (u32, u32),
+    texture: Option<egui::TextureId>,
+}
+
+impl Panel {
+    fn new(scenario: Scenario, size: usize) -> Self {
+        Self {
+            scenario,
+            size,
+            seed: 1,
+            stop_at_myr: default_stop(scenario),
+            generation: None,
+            params: Params::default(),
+            layers: Vec::new(),
+            time: 0.0,
+            running: false,
+            stats: Stats::default(),
+            step_ms: 0.0,
+            extent_km: 100.0,
+            view: View::default(),
+            camera: Camera::framing(100.0),
+            viewport_px: (1, 1),
+            texture: None,
+        }
+    }
+
+    fn absorb(&mut self, snapshot: &Snapshot) {
+        self.time = snapshot.time;
+        self.running = snapshot.running;
+        self.stats = snapshot.stats;
+        self.step_ms = snapshot.step_ms;
+        self.extent_km = (snapshot.nx as f64 * snapshot.dx / 1000.0) as f32;
+        if self.generation != Some(snapshot.generation) {
+            // A freshly built model: adopt its parameters and reframe.
+            self.generation = Some(snapshot.generation);
+            self.params = snapshot.params.clone();
+            self.layers = snapshot.layers.clone();
+            self.camera = Camera::framing(self.extent_km);
+        }
+    }
+
+    fn reset(&mut self, sim: &Sim) {
+        sim.send(Command::Reset { scenario: self.scenario, size: self.size, seed: self.seed });
+        sim.send(Command::StopAt(self.stop_at_myr * 1.0e6));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, sim: &Sim) {
+        egui::Panel::left("controls").default_size(330.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui, sim));
+        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewport(ui));
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, sim: &Sim) {
+        ui.add_space(6.0);
+        ui.heading("Landscape evolution");
+        ui.add_space(6.0);
+
+        let before = self.scenario;
+        egui::ComboBox::from_id_salt("scenario")
+            .width(ui.available_width() - 8.0)
+            .selected_text(self.scenario.name())
+            .show_ui(ui, |ui| {
+                for scenario in Scenario::ALL {
+                    ui.selectable_value(&mut self.scenario, scenario, scenario.name());
+                }
+            });
+        if self.scenario != before {
+            self.stop_at_myr = default_stop(self.scenario);
+            self.reset(sim);
+        }
+        ui.label(egui::RichText::new(self.scenario.description()).small().weak());
+
+        ui.horizontal(|ui| {
+            ui.label("Grid");
+            egui::ComboBox::from_id_salt("grid")
+                .selected_text(format!("{0} x {0}", self.size))
+                .show_ui(ui, |ui| {
+                    for size in GRID_SIZES {
+                        ui.selectable_value(&mut self.size, size, format!("{size} x {size}"));
+                    }
+                });
+            ui.label("Seed");
+            ui.add(egui::DragValue::new(&mut self.seed));
+        });
+        if ui.button("Rebuild from the start").clicked() {
+            self.reset(sim);
+        }
+
+        ui.separator();
+        ui.label(egui::RichText::new(format!("{:.2} Myr", self.time / 1.0e6)).size(26.0).strong());
+        ui.horizontal(|ui| {
+            let label = if self.running { "Pause" } else { "Run" };
+            if ui.button(label).clicked() {
+                sim.send(Command::Run(!self.running));
+            }
+            if ui.add_enabled(!self.running, egui::Button::new("Step")).clicked() {
+                sim.send(Command::Step);
+            }
+            ui.label("Stop at");
+            let stop = egui::DragValue::new(&mut self.stop_at_myr)
+                .range(0.0..=5000.0)
+                .speed(1.0)
+                .suffix(" Myr");
+            if ui.add(stop).changed() {
+                sim.send(Command::StopAt(self.stop_at_myr * 1.0e6));
+            }
+        });
+        if self.step_ms > 0.0 {
+            let rate = self.params.dt / 1.0e6 / (self.step_ms as f64 / 1000.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{:.1} ms per step, up to {:.1} Myr per second",
+                    self.step_ms, rate
+                ))
+                .small()
+                .weak(),
+            );
+        }
+
+        ui.separator();
+        ui.strong("Processes");
+        let mut changed = false;
+        let p = &mut self.params;
+
+        let mut dt_kyr = p.dt / 1000.0;
+        changed |= slider(ui, &mut dt_kyr, 1.0..=200.0, true, "Time step (kyr)");
+        p.dt = dt_kyr * 1000.0;
+
+        let mut uplift_mm = p.uplift_rate * 1000.0;
+        changed |= slider(ui, &mut uplift_mm, 0.0..=2.0, false, "Uplift (mm/yr)");
+        p.uplift_rate = uplift_mm / 1000.0;
+
+        changed |= slider(ui, &mut p.k_scale, 0.1..=10.0, true, "Erodibility x");
+        changed |= slider(ui, &mut p.runoff, 0.1..=10.0, true, "Runoff x");
+        changed |= slider(ui, &mut p.isostasy, 0.0..=1.0, false, "Isostatic rebound");
+        changed |= slider(ui, &mut p.diffusivity, 0.001..=1.0, true, "Hillslope creep (m2/yr)");
+        changed |= slider(ui, &mut p.m, 0.3..=0.7, false, "Area exponent m");
+        changed |= slider(ui, &mut p.n, 0.7..=2.0, false, "Slope exponent n");
+        if changed {
+            sim.send(Command::Params(self.params.clone()));
+        }
+
+        ui.separator();
+        ui.strong("Rock layers, top down");
+        ui.label(egui::RichText::new("Erodibility in mm/yr at 1 km2 and unit slope").small().weak());
+        let mut layers_changed = false;
+        for layer in &mut self.layers {
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                let c = layer.color.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8);
+                ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
+                let mut k_mm = layer.erodibility * 1000.0;
+                let drag = egui::DragValue::new(&mut k_mm).range(0.01..=50.0).speed(0.01);
+                if ui.add(drag).changed() {
+                    layer.erodibility = k_mm / 1000.0;
+                    layers_changed = true;
+                }
+                ui.label(&layer.name);
+            });
+        }
+        if layers_changed {
+            sim.send(Command::Erodibility(self.layers.iter().map(|l| l.erodibility).collect()));
+        }
+
+        ui.separator();
+        ui.strong("View");
+        ui.horizontal(|ui| {
+            ui.label("Colour");
+            egui::ComboBox::from_id_salt("colour")
+                .selected_text(self.view.color_mode.label())
+                .show_ui(ui, |ui| {
+                    for mode in ColorMode::ALL {
+                        ui.selectable_value(&mut self.view.color_mode, mode, mode.label());
+                    }
+                });
+            ui.checkbox(&mut self.view.rivers, "Rivers");
+        });
+        ui.add(
+            egui::Slider::new(&mut self.view.exaggeration, 1.0..=30.0)
+                .text("Vertical exaggeration"),
+        );
+        if ui.button("Reset camera").clicked() {
+            self.camera = Camera::framing(self.extent_km);
+        }
+        ui.label(
+            egui::RichText::new("Drag to orbit, right-drag to pan, scroll to zoom").small().weak(),
+        );
+
+        ui.separator();
+        ui.strong("Now");
+        let s = &self.stats;
+        egui::Grid::new("stats").num_columns(2).show(ui, |ui| {
+            ui.label("Elevation");
+            ui.label(format!(
+                "{:.0} to {:.0} m, mean {:.0} m",
+                s.min_elevation, s.max_elevation, s.mean_elevation
+            ));
+            ui.end_row();
+            ui.label("Mean erosion");
+            ui.label(format!("{:.1} m/Myr", s.mean_erosion_rate * 1.0e6));
+            ui.end_row();
+            ui.label("Lakes");
+            ui.label(format!("{:.1} % of cells", s.lake_fraction * 100.0));
+            ui.end_row();
+            ui.label("Extent");
+            ui.label(format!("{0:.0} x {0:.0} km", self.extent_km));
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui) {
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let scale = ui.ctx().pixels_per_point();
+        self.viewport_px =
+            ((rect.width() * scale).round() as u32, (rect.height() * scale).round() as u32);
+        if let Some(texture) = self.texture {
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
+        }
+
+        let drag = response.drag_delta();
+        if response.dragged_by(egui::PointerButton::Primary) {
+            self.camera.orbit(drag.x, drag.y);
+        }
+        if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle)
+        {
+            self.camera.pan(drag.x, drag.y);
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.camera.zoom(scroll);
+            }
+        }
+    }
+}
+
+fn slider(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    logarithmic: bool,
+    label: &str,
+) -> bool {
+    ui.add(egui::Slider::new(value, range).logarithmic(logarithmic).text(label)).changed()
+}
+
+struct Gfx {
+    window: Arc<Window>,
+    ctx: egui::Context,
+    input: egui_winit::State,
+    painter: egui_wgpu::winit::Painter,
+    terrain: Terrain,
+    sim: Sim,
+    panel: Panel,
+}
+
+impl Gfx {
+    fn new(event_loop: &ActiveEventLoop) -> Self {
+        let attributes = Window::default_attributes()
+            .with_title("Landscape evolution")
+            .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 880.0));
+        let window = Arc::new(event_loop.create_window(attributes).expect("create window"));
+
+        let ctx = egui::Context::default();
+        let redraw = Arc::clone(&window);
+        ctx.set_request_repaint_callback(move |_| redraw.request_redraw());
+
+        let mut painter = pollster::block_on(egui_wgpu::winit::Painter::new(
+            ctx.clone(),
+            egui_wgpu::WgpuConfiguration::default(),
+            false,
+            egui_wgpu::RendererOptions::default(),
+        ));
+        pollster::block_on(painter.set_window(egui::ViewportId::ROOT, Some(Arc::clone(&window))))
+            .expect("attach renderer to window");
+        let render_state = painter.render_state().expect("renderer initialised");
+
+        let input = egui_winit::State::new(
+            ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            painter.max_texture_side(),
+        );
+
+        let panel = Panel::new(Scenario::Escarpment, 256);
+        let wake = ctx.clone();
+        let sim = Sim::spawn(panel.scenario, panel.size, panel.seed, move || wake.request_repaint());
+        sim.send(Command::StopAt(panel.stop_at_myr * 1.0e6));
+
+        Self {
+            terrain: Terrain::new(&render_state.device),
+            window,
+            ctx,
+            input,
+            painter,
+            sim,
+            panel,
+        }
+    }
+
+    fn redraw(&mut self) {
+        let Some(render_state) = self.painter.render_state() else { return };
+        let (device, queue) = (&render_state.device, &render_state.queue);
+
+        if let Some(snapshot) = self.sim.take() {
+            self.terrain.upload(device, queue, &snapshot);
+            self.panel.absorb(&snapshot);
+        }
+
+        let raw_input = self.input.take_egui_input(&self.window);
+        let (panel, sim) = (&mut self.panel, &self.sim);
+        let mut output = self.ctx.run_ui(raw_input, |ui| panel.ui(ui, sim));
+        self.input.handle_platform_output(&self.window, output.platform_output);
+
+        // Draw the terrain at the size the UI just laid out for it.
+        let (width, height) = self.panel.viewport_px;
+        if self.terrain.resize(device, width, height) {
+            let view = self.terrain.target_view().expect("target exists after resize");
+            let mut renderer = render_state.renderer.write();
+            let filter = wgpu::FilterMode::Linear;
+            match self.panel.texture {
+                Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, view, filter, id),
+                None => {
+                    self.panel.texture = Some(renderer.register_native_texture(device, view, filter));
+                }
+            }
+            // The image was laid out before the target existed at this size.
+            self.ctx.request_repaint();
+        }
+        self.terrain.draw(device, queue, &self.panel.camera, &self.panel.view);
+
+        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.painter.paint_and_update_textures(
+            egui::ViewportId::ROOT,
+            output.pixels_per_point,
+            [0.0, 0.0, 0.0, 1.0],
+            &primitives,
+            &mut output.textures_delta,
+            Vec::new(),
+            &self.window,
+        );
+    }
+}
+
+#[derive(Default)]
+struct App {
+    gfx: Option<Gfx>,
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_none() {
+            self.gfx = Some(Gfx::new(event_loop));
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(gfx) = &mut self.gfx else { return };
+        // A redraw must not ask for another one, or the window never idles.
+        let is_redraw = matches!(event, WindowEvent::RedrawRequested);
+        if gfx.input.on_window_event(&gfx.window, &event).repaint && !is_redraw {
+            gfx.window.request_redraw();
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+                {
+                    gfx.painter.on_window_resized(egui::ViewportId::ROOT, w, h);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let size = gfx.window.inner_size();
+                if size.width > 0 && size.height > 0 {
+                    gfx.redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Run a scenario without a window and save one rendered frame.
+///
+/// Arguments: `<png path> [escarpment|belt|block] [steps] [grid size]`.
+fn capture(args: &[String]) {
+    let path = args.first().expect("usage: --capture <png> [scenario] [steps] [size]");
+    let scenario = match args.get(1).map(String::as_str).unwrap_or("escarpment") {
+        "escarpment" => Scenario::Escarpment,
+        "belt" => Scenario::MountainBelt,
+        "block" => Scenario::UpliftingBlock,
+        other => panic!("unknown scenario {other:?}: use escarpment, belt or block"),
+    };
+    let steps: usize = args.get(2).map_or(1000, |s| s.parse().expect("steps"));
+    let size: usize = args.get(3).map_or(256, |s| s.parse().expect("size"));
+
+    let mut model = scenario.build(size, size, 1);
+    for _ in 0..steps {
+        model.step();
+    }
+    let snapshot = Snapshot::capture(&model, 0, false, 0.0);
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+        .expect("no graphics adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        .expect("no graphics device");
+
+    let mut terrain = Terrain::new(&device);
+    terrain.upload(&device, &queue, &snapshot);
+    terrain.resize(&device, 1280, 800);
+    let camera = Camera::framing((snapshot.nx as f64 * snapshot.dx / 1000.0) as f32);
+    terrain.draw(&device, &queue, &camera, &View::default());
+    let (width, height, pixels) = terrain.read_pixels(&device, &queue).expect("read frame");
+
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(dir).expect("create output directory");
+    }
+    let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+    println!(
+        "{} at {:.2} Myr on {} -> {path}",
+        scenario.name(),
+        model.time / 1.0e6,
+        adapter.get_info().name
+    );
+}

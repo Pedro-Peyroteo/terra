@@ -1,0 +1,10 @@
+[package]
+name = "terra-core"
+edition.workspace = true
+version.workspace = true
+description = "Landscape evolution model: stream-power incision, hillslope diffusion, layered rock, uplift"
+
+[dependencies]
+
+[dev-dependencies]
+png = "0.17"
