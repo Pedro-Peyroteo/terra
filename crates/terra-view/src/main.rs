@@ -195,6 +195,9 @@ impl Panel {
         changed |= slider(ui, &mut p.k_scale, 0.1..=10.0, true, "Erodibility x");
         changed |= slider(ui, &mut p.runoff, 0.1..=10.0, true, "Runoff x");
         changed |= slider(ui, &mut p.isostasy, 0.0..=1.0, false, "Isostatic rebound");
+        let mut inland = p.inland_lowering * 1.0e6;
+        changed |= slider(ui, &mut inland, 0.0..=20.0, false, "Interior lowering (m/Myr)");
+        p.inland_lowering = inland / 1.0e6;
         changed |= slider(ui, &mut p.diffusivity, 0.001..=1.0, true, "Hillslope creep (m2/yr)");
         changed |= slider(ui, &mut p.m, 0.3..=0.7, false, "Area exponent m");
         changed |= slider(ui, &mut p.n, 0.7..=2.0, false, "Slope exponent n");
@@ -203,7 +206,7 @@ impl Panel {
         }
 
         ui.separator();
-        ui.strong("Rock layers, top down");
+        ui.strong("Materials");
         ui.label(egui::RichText::new("Erodibility in mm/yr at 1 km2 and unit slope").small().weak());
         let mut layers_changed = false;
         for layer in &mut self.layers {
@@ -261,6 +264,9 @@ impl Panel {
             ui.end_row();
             ui.label("Mean erosion");
             ui.label(format!("{:.1} m/Myr", s.mean_erosion_rate * 1.0e6));
+            ui.end_row();
+            ui.label("Sediment cover");
+            ui.label(format!("{:.2} m on average", s.mean_cover));
             ui.end_row();
             ui.label("Lakes");
             ui.label(format!("{:.1} % of cells", s.lake_fraction * 100.0));

@@ -11,7 +11,7 @@ const PUBLISH_INTERVAL: Duration = Duration::from_millis(33);
 pub enum Command {
     Reset { scenario: Scenario, size: usize, seed: u64 },
     Params(Params),
-    /// New erodibility for each layer, top down.
+    /// New erodibility for each material, in table order.
     Erodibility(Vec<f64>),
     Run(bool),
     Step,
@@ -38,10 +38,11 @@ pub struct Snapshot {
     pub stats: Stats,
     /// Smoothed wall-clock cost of one step.
     pub step_ms: f32,
-    /// Per cell: elevation (m), layer index, log10 drainage area (km²),
-    /// erosion rate (m/Myr).
+    /// Per cell: elevation (m), surface material index, log10 drainage area
+    /// (square km), erosion rate (m/Myr).
     pub cells: Vec<[f32; 4]>,
     pub params: Params,
+    /// The material table: bedrock materials first, then sediment.
     pub layers: Vec<LayerInfo>,
 }
 
@@ -51,7 +52,7 @@ impl Snapshot {
             .map(|i| {
                 [
                     model.z[i] as f32,
-                    model.layer[i] as f32,
+                    model.material[i] as f32,
                     (model.flow.area[i] / 1.0e6).max(1.0e-6).log10() as f32,
                     (model.erosion_rate[i] * 1.0e6) as f32,
                 ]
@@ -59,9 +60,9 @@ impl Snapshot {
             .collect();
         let layers = model
             .strat
-            .layers
+            .materials
             .iter()
-            .map(|l| LayerInfo { name: l.name.clone(), color: l.color, erodibility: l.erodibility })
+            .map(|m| LayerInfo { name: m.name.clone(), color: m.color, erodibility: m.erodibility })
             .collect();
         Self {
             generation,
@@ -151,8 +152,8 @@ fn run(
                 }
                 Command::Params(params) => model.params = params,
                 Command::Erodibility(values) => {
-                    for (layer, k) in model.strat.layers.iter_mut().zip(values) {
-                        layer.erodibility = k;
+                    for (material, k) in model.strat.materials.iter_mut().zip(values) {
+                        material.erodibility = k;
                     }
                 }
                 Command::Run(run) => {

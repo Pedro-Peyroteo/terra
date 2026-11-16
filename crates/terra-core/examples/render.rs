@@ -69,8 +69,8 @@ fn write_png(model: &Model, path: &str) {
                 (normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2]).max(0.0);
             let shade = 0.25 + 0.95 * shade;
 
-            let mut rgb = model.strat.layers[model.layer[i] as usize].color.map(|c| c as f64);
-            // Rivers: blend toward blue with drainage area above ~5 km².
+            let mut rgb = model.strat.materials[model.material[i] as usize].color.map(|c| c as f64);
+            // Rivers: blend toward blue with drainage area above ~5 square km.
             let river = ((model.flow.area[i] / 5.0e6).log10() / 2.0).clamp(0.0, 1.0);
             let water = [0.15, 0.35, 0.75];
             for c in 0..3 {

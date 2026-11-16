@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "terra-view"
 edition.workspace = true
 version.workspace = true

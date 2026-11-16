@@ -60,7 +60,7 @@ pub struct Flow {
     pub dist: Vec<f64>,
     /// Cells ordered so every receiver comes before its donors.
     pub stack: Vec<u32>,
-    /// Upstream contributing area weighted by runoff, in mÂ².
+    /// Upstream contributing area weighted by runoff, in square metres.
     pub area: Vec<f64>,
 
     /// True where the cell lay under a filled depression (a lake) when flow
@@ -112,7 +112,7 @@ impl Flow {
         self.accumulate(grid, runoff);
     }
 
-    /// Priority-Flood+Îµ: grow inward from the outlets, always from the lowest
+    /// Priority-Flood+epsilon: grow inward from the outlets, always from the lowest
     /// cell on the frontier, raising anything lower than the frontier to just
     /// above it.
     fn fill(&mut self, grid: &Grid, z: &[f64], base: &[bool]) {

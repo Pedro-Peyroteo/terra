@@ -1,49 +1,84 @@
-//! Layered rock.
+//! Rock: materials, bedrock layers, and beds deposited on top.
 //!
-//! Layers are planar slabs defined in a rock-fixed frame: the frame rises with
-//! rock uplift, so a layer boundary keeps its place in the rock while the
-//! surface erodes down through it.
+//! Each grid cell is a column. At the bottom is bedrock, described by planar
+//! layers in a rock-fixed frame: the frame rises with rock uplift, so a layer
+//! boundary keeps its place in the rock while the surface erodes down through
+//! it. On top of the bedrock sits the cover: a stack of beds laid down during
+//! the run (sediment now, lava later), stored per cell.
 
-/// One rock unit.
+/// A kind of rock or sediment.
 #[derive(Clone, Debug)]
-pub struct Layer {
+pub struct Material {
     pub name: String,
-    /// Elevation of the layer's base in the rock frame at the grid origin
-    /// (metres). The lowest layer extends downward without limit.
-    pub base: f64,
     /// Erodibility in m/yr (see [`crate::A0`] for the normalisation).
     pub erodibility: f64,
     /// Display colour, linear RGB.
     pub color: [f32; 3],
 }
 
-impl Layer {
-    pub fn new(name: &str, base: f64, erodibility: f64, color: [f32; 3]) -> Self {
-        Self { name: name.to_string(), base, erodibility, color }
+impl Material {
+    pub fn new(name: &str, erodibility: f64, color: [f32; 3]) -> Self {
+        Self { name: name.to_string(), erodibility, color }
     }
 }
 
-/// A stack of layers, listed from the top down, optionally tilted.
+/// One bedrock layer: a slab of a material.
+#[derive(Clone, Copy, Debug)]
+pub struct Layer {
+    /// Index into [`Stratigraphy::materials`].
+    pub material: u8,
+    /// Elevation of the layer's base in the rock frame at the grid origin
+    /// (metres). The lowest layer extends downward without limit.
+    pub base: f64,
+}
+
+/// The materials in play and the bedrock layers built from them.
 #[derive(Clone, Debug)]
 pub struct Stratigraphy {
+    pub materials: Vec<Material>,
+    /// Bedrock layers, listed from the top down.
     pub layers: Vec<Layer>,
     /// Rise of every layer boundary per metre travelled in +x and +y.
     pub dip: (f64, f64),
+    /// The material that hillslope debris and river deposits are made of.
+    pub sediment: u8,
 }
 
+const SEDIMENT_COLOR: [f32; 3] = [0.72, 0.66, 0.50];
+
 impl Stratigraphy {
-    pub fn new(layers: Vec<Layer>) -> Self {
+    /// Build from materials and layers. A loose "Sediment" material is added,
+    /// twice as erodible as the weakest rock; adjust it through
+    /// `materials[sediment]` if needed.
+    pub fn new(mut materials: Vec<Material>, layers: Vec<Layer>) -> Self {
         assert!(!layers.is_empty(), "need at least one layer");
-        assert!(layers.len() <= 255);
+        assert!(materials.len() < 255, "too many materials");
+        assert!(
+            layers.iter().all(|l| (l.material as usize) < materials.len()),
+            "layer refers to a missing material"
+        );
         assert!(
             layers.windows(2).all(|w| w[0].base > w[1].base),
             "layers must be listed from the top down"
         );
-        Self { layers, dip: (0.0, 0.0) }
+        let weakest = materials.iter().map(|m| m.erodibility).fold(0.0, f64::max);
+        let sediment = materials.len() as u8;
+        materials.push(Material::new("Sediment", 2.0 * weakest, SEDIMENT_COLOR));
+        Self { materials, layers, dip: (0.0, 0.0), sediment }
+    }
+
+    /// One material per layer, top down: `(name, base, erodibility, colour)`.
+    pub fn stack(layers: &[(&str, f64, f64, [f32; 3])]) -> Self {
+        let materials = layers.iter().map(|&(name, _, k, color)| Material::new(name, k, color));
+        let slabs = layers
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, base, _, _))| Layer { material: i as u8, base });
+        Self::new(materials.collect(), slabs.collect())
     }
 
     pub fn uniform(erodibility: f64) -> Self {
-        Self::new(vec![Layer::new("Bedrock", 0.0, erodibility, [0.55, 0.5, 0.45])])
+        Self::stack(&[("Bedrock", 0.0, erodibility, [0.55, 0.5, 0.45])])
     }
 
     pub fn with_dip(mut self, dip_x: f64, dip_y: f64) -> Self {
@@ -51,18 +86,104 @@ impl Stratigraphy {
         self
     }
 
-    /// Index of the layer found at rock-frame elevation `h` and map position
-    /// `(x, y)` in metres.
+    /// Index of the bedrock layer found at rock-frame elevation `h` and map
+    /// position `(x, y)` in metres.
     #[inline]
-    pub fn layer_at(&self, h: f64, x: f64, y: f64) -> u8 {
+    pub fn layer_at(&self, h: f64, x: f64, y: f64) -> usize {
         let h = h - self.dip.0 * x - self.dip.1 * y;
         let last = self.layers.len() - 1;
         for (i, layer) in self.layers[..last].iter().enumerate() {
             if h >= layer.base {
-                return i as u8;
+                return i;
             }
         }
-        last as u8
+        last
+    }
+
+    /// Rock-frame elevation of a layer's base at `(x, y)`; negative infinity
+    /// for the lowest layer.
+    #[inline]
+    pub fn layer_base(&self, layer: usize, x: f64, y: f64) -> f64 {
+        if layer + 1 == self.layers.len() {
+            f64::NEG_INFINITY
+        } else {
+            self.layers[layer].base + self.dip.0 * x + self.dip.1 * y
+        }
+    }
+
+    /// Bedrock material at rock-frame elevation `h` and position `(x, y)`.
+    #[inline]
+    pub fn material_at(&self, h: f64, x: f64, y: f64) -> u8 {
+        self.layers[self.layer_at(h, x, y)].material
+    }
+}
+
+/// A deposited bed: some thickness of one material.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bed {
+    pub material: u8,
+    /// Thickness in metres.
+    pub thickness: f64,
+}
+
+/// Beds thinner than this are dropped rather than tracked.
+const MIN_BED: f64 = 1.0e-9;
+
+/// Per-cell stacks of deposited beds lying on the bedrock.
+#[derive(Clone, Debug)]
+pub struct Cover {
+    /// For each cell, its beds from the bottom up.
+    beds: Vec<Vec<Bed>>,
+    /// Total cover thickness per cell, metres.
+    total: Vec<f64>,
+}
+
+impl Cover {
+    pub fn new(cells: usize) -> Self {
+        Self { beds: vec![Vec::new(); cells], total: vec![0.0; cells] }
+    }
+
+    /// Total thickness of cover on cell `i`, metres.
+    #[inline]
+    pub fn total(&self, i: usize) -> f64 {
+        self.total[i]
+    }
+
+    /// The beds on cell `i`, from the bottom up.
+    #[inline]
+    pub fn beds(&self, i: usize) -> &[Bed] {
+        &self.beds[i]
+    }
+
+    /// Lay `thickness` metres of `material` on top of cell `i`.
+    pub fn deposit(&mut self, i: usize, material: u8, thickness: f64) {
+        if thickness < MIN_BED {
+            return;
+        }
+        self.total[i] += thickness;
+        match self.beds[i].last_mut() {
+            Some(top) if top.material == material => top.thickness += thickness,
+            _ => self.beds[i].push(Bed { material, thickness }),
+        }
+    }
+
+    /// Strip up to `depth` metres off the top of cell `i`. Returns the depth
+    /// that could not be met from cover and must come out of the bedrock.
+    pub fn erode(&mut self, i: usize, depth: f64) -> f64 {
+        let mut left = depth;
+        while left > 0.0 {
+            let Some(top) = self.beds[i].last_mut() else { break };
+            if top.thickness - left > MIN_BED {
+                top.thickness -= left;
+                left = 0.0;
+            } else {
+                left = (left - top.thickness).max(0.0);
+                self.beds[i].pop();
+            }
+        }
+        // Recompute rather than subtract, so rounding cannot accumulate.
+        self.total[i] = self.beds[i].iter().map(|b| b.thickness).sum();
+        left
     }
 }
 
@@ -70,17 +191,17 @@ impl Stratigraphy {
 mod tests {
     use super::*;
 
-    fn stack() -> Stratigraphy {
-        Stratigraphy::new(vec![
-            Layer::new("cap", 1000.0, 1.0, [0.0; 3]),
-            Layer::new("mid", 800.0, 2.0, [0.0; 3]),
-            Layer::new("basement", 0.0, 3.0, [0.0; 3]),
+    fn layers() -> Stratigraphy {
+        Stratigraphy::stack(&[
+            ("cap", 1000.0, 1.0, [0.0; 3]),
+            ("mid", 800.0, 2.0, [0.0; 3]),
+            ("basement", 0.0, 3.0, [0.0; 3]),
         ])
     }
 
     #[test]
     fn picks_layer_by_rock_elevation() {
-        let s = stack();
+        let s = layers();
         assert_eq!(s.layer_at(5000.0, 0.0, 0.0), 0);
         assert_eq!(s.layer_at(1000.0, 0.0, 0.0), 0);
         assert_eq!(s.layer_at(999.9, 0.0, 0.0), 1);
@@ -91,9 +212,60 @@ mod tests {
 
     #[test]
     fn dip_shifts_boundaries_across_the_map() {
-        let s = stack().with_dip(0.1, 0.0);
+        let s = layers().with_dip(0.1, 0.0);
         // 1 km east the boundaries are 100 m higher.
         assert_eq!(s.layer_at(1050.0, 0.0, 0.0), 0);
         assert_eq!(s.layer_at(1050.0, 1000.0, 0.0), 1);
+        assert_eq!(s.layer_base(0, 1000.0, 0.0), 1100.0);
+        assert_eq!(s.layer_base(2, 1000.0, 0.0), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn sediment_is_added_as_the_most_erodible_material() {
+        let s = layers();
+        assert_eq!(s.sediment, 3);
+        assert_eq!(s.materials[3].erodibility, 6.0);
+    }
+
+    #[test]
+    fn layers_can_share_a_material() {
+        let s = Stratigraphy::new(
+            vec![Material::new("hard", 1.0, [0.0; 3]), Material::new("soft", 5.0, [0.0; 3])],
+            vec![
+                Layer { material: 0, base: 300.0 },
+                Layer { material: 1, base: 200.0 },
+                Layer { material: 0, base: 100.0 },
+                Layer { material: 1, base: 0.0 },
+            ],
+        );
+        assert_eq!(s.material_at(350.0, 0.0, 0.0), 0);
+        assert_eq!(s.material_at(250.0, 0.0, 0.0), 1);
+        assert_eq!(s.material_at(150.0, 0.0, 0.0), 0);
+        assert_eq!(s.material_at(-50.0, 0.0, 0.0), 1);
+    }
+
+    #[test]
+    fn deposits_merge_and_erosion_works_down_through_beds() {
+        let mut cover = Cover::new(2);
+        cover.deposit(0, 7, 2.0);
+        cover.deposit(0, 7, 1.0);
+        cover.deposit(0, 9, 4.0);
+        assert_eq!(
+            cover.beds(0),
+            &[Bed { material: 7, thickness: 3.0 }, Bed { material: 9, thickness: 4.0 }]
+        );
+        assert_eq!(cover.total(0), 7.0);
+        assert_eq!(cover.total(1), 0.0);
+
+        // Takes all of the top bed and part of the one below.
+        assert_eq!(cover.erode(0, 5.0), 0.0);
+        assert_eq!(cover.beds(0), &[Bed { material: 7, thickness: 2.0 }]);
+        assert_eq!(cover.total(0), 2.0);
+
+        // Asks for more than is there: the rest is owed by the bedrock.
+        assert_eq!(cover.erode(0, 3.5), 1.5);
+        assert!(cover.beds(0).is_empty());
+        assert_eq!(cover.total(0), 0.0);
+        assert_eq!(cover.erode(1, 0.25), 0.25);
     }
 }

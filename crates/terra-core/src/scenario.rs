@@ -2,7 +2,7 @@
 
 use crate::model::{Model, Params};
 use crate::noise;
-use crate::strat::{Layer, Stratigraphy};
+use crate::strat::{Layer, Material, Stratigraphy};
 use crate::Grid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,11 +119,11 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
 
     // Flat-lying Karoo-style succession, top down. Erodibilities are relative
     // resistances chosen to be plausible, not measured values.
-    let strat = Stratigraphy::new(vec![
-        Layer::new("Flood basalt", 1300.0, 0.15e-3, color::BASALT),
-        Layer::new("Massive sandstone", 1150.0, 0.1e-3, color::CAVE_SANDSTONE),
-        Layer::new("Red mudstone", 800.0, 0.6e-3, color::RED_BEDS),
-        Layer::new("Mudstone and sandstone", 0.0, 0.35e-3, color::MUDSTONE),
+    let strat = Stratigraphy::stack(&[
+        ("Flood basalt", 1300.0, 0.15e-3, color::BASALT),
+        ("Massive sandstone", 1150.0, 0.1e-3, color::CAVE_SANDSTONE),
+        ("Red mudstone", 800.0, 0.6e-3, color::RED_BEDS),
+        ("Mudstone and sandstone", 0.0, 0.35e-3, color::MUDSTONE),
     ]);
 
     let params = Params {
@@ -131,6 +131,9 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         diffusivity: 0.01,
         uplift_rate: 0.0,
         isostasy: 0.8,
+        // Measured erosion rates on old continental interiors are a few
+        // metres per million years.
+        inland_lowering: 3.0e-6,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
@@ -163,18 +166,19 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
     }
 
     // Alternating beds dipping north over a crystalline core.
-    let mut layers = Vec::new();
-    for k in 0..8 {
-        let hard = k % 2 == 0;
-        layers.push(Layer::new(
-            if hard { "Quartzite" } else { "Shale" },
-            -350.0 * (k as f64 + 1.0),
-            if hard { 2.0e-3 } else { 8.0e-3 },
-            if hard { color::HARD } else { color::SOFT },
-        ));
-    }
-    layers.push(Layer::new("Crystalline core", -6000.0, 3.0e-3, color::CORE));
-    let strat = Stratigraphy::new(layers).with_dip(0.0, 0.06);
+    let materials = vec![
+        Material::new("Quartzite", 2.0e-3, color::HARD),
+        Material::new("Shale", 8.0e-3, color::SOFT),
+        Material::new("Crystalline core", 3.0e-3, color::CORE),
+    ];
+    // Thick enough, and tilted enough, that beds are still being exhumed on
+    // the flanks after the core is exposed along the axis.
+    let beds = 14;
+    let mut layers: Vec<Layer> = (0..beds)
+        .map(|k| Layer { material: (k % 2) as u8, base: -800.0 * (k as f64 + 1.0) })
+        .collect();
+    layers.push(Layer { material: 2, base: -800.0 * (beds as f64 + 2.0) });
+    let strat = Stratigraphy::new(materials, layers).with_dip(0.0, 0.15);
 
     let params = Params {
         dt: 5_000.0,
