@@ -18,11 +18,15 @@ against known solutions.
   depressions recorded as sediment. Inland map edges now wear down at a
   prescribed interior erosion rate instead of staying frozen.
 
+- **Slice 2: river sediment.** Rivers carry what they erode and deposit it
+  where they lose power (erosion-deposition model, Davy & Lague 2009; implicit
+  scheme of Yuan et al. 2019), with deposition coefficient `G`. Lakes trap
+  sediment until full. Tested against the published steady state (slopes
+  steepen by `1 + G`) and for exact mass balance. The mountain belt gained
+  lowland forelands, where rivers now build alluvial plains.
+
 ## Slices
 
-2. **River sediment.** Rivers carry what they erode and deposit it where they
-   lose power (erosion-deposition model, Davy & Lague 2009; implicit scheme of
-   Yuan et al. 2019). Lakes fill with sediment. Gives fans and floodplains.
 3. **Flow routing.** Split water between all downhill neighbours when
    accumulating drainage area, to remove the parallel-river artefact of
    single-direction routing.
@@ -49,9 +53,17 @@ against known solutions.
 - Rock resistances in the scenarios are plausible relative values, tuned so
   erosion rates fall in a realistic range. They are not measurements.
 - Cliffs are smaller than a grid cell, so walls appear as steep slopes.
-- Rivers still do not carry sediment (slice 2), so sediment only appears as
-  thin hillslope debris and in depressions filled at the start.
+- Sediment that reaches the sea or an inland map edge leaves the model. There
+  is no offshore deposition, so coasts do not build out.
+- Sediment only accumulates where the land is not rising. The escarpment
+  scenario erodes everywhere, so its rivers pass their load to the sea and
+  store almost none; alluvial plains appear in the mountain-belt forelands.
+- Eroded rock and deposited sediment are counted at the same density.
+- When a river meets sediment and rock in one step, incoming sediment is
+  re-eroded at the erodibility of whatever is at the top of the column, as in
+  the published scheme.
 - The coastal plain grows straight parallel rivers (slice 3).
 - The mountain-belt scenario has had less scrutiny than the escarpment one.
-- Slice 1 made a step about 50% slower at 512 x 512 (about 64 ms); the
-  per-cell bed stacks have not been optimised.
+- Speed: with river sediment on, a step takes about 20 ms at 256 x 256 and
+  about 120 ms at 512 x 512 (6 to 8 solver sweeps). Before slice 1 it was
+  42 ms at 512 x 512. Not yet optimised or parallelised.

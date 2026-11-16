@@ -67,7 +67,7 @@ mod color {
     pub const RED_BEDS: [f32; 3] = [0.52, 0.24, 0.17];
     pub const MUDSTONE: [f32; 3] = [0.42, 0.44, 0.36];
     pub const HARD: [f32; 3] = [0.36, 0.34, 0.36];
-    pub const SOFT: [f32; 3] = [0.66, 0.58, 0.44];
+    pub const SOFT: [f32; 3] = [0.46, 0.36, 0.26];
     pub const CORE: [f32; 3] = [0.50, 0.42, 0.44];
 }
 
@@ -134,6 +134,7 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         // Measured erosion rates on old continental interiors are a few
         // metres per million years.
         inland_lowering: 3.0e-6,
+        deposition: 1.0,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
@@ -159,9 +160,13 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
             }
             z[i] = 1.0 + 5.0 * noise::white(x, y, seed);
             // Uplift peaks along the belt axis and varies gently along strike.
-            let across = (y as f64 * grid.dx - 0.5 * height) / (0.22 * height);
+            // The belt is narrow enough to leave lowland forelands on both
+            // sides that do not rise at all: rivers leaving the range lose
+            // their power there and drop their load.
+            let across = (y as f64 * grid.dx - 0.5 * height) / (0.12 * height);
             let along = 1.0 + 0.25 * noise::fbm(x as f64 / 96.0, 0.5, 3, seed ^ 0x51);
-            uplift[i] = (-0.5 * across * across).exp() * along;
+            let bell = (-0.5 * across * across).exp();
+            uplift[i] = if bell > 0.02 { bell * along } else { 0.0 };
         }
     }
 
@@ -184,6 +189,7 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
         dt: 5_000.0,
         diffusivity: 0.02,
         uplift_rate: 1.0e-3,
+        deposition: 1.0,
         ..Params::default()
     };
     Model::new(grid, z, base, uplift, strat, params)

@@ -36,13 +36,16 @@ fn main() {
         }
         let s = model.stats();
         println!(
-            "{:8.2} Myr  elev {:6.0}..{:6.0} m (mean {:6.0})  erosion {:7.2} m/Myr  lakes {:5.2}%",
+            "{:8.2} Myr  elev {:6.0}..{:6.0} m (mean {:6.0})  erosion {:7.2} m/Myr  \
+             lakes {:5.2}%  sediment {:6.2} m  solver passes {}",
             model.time / 1.0e6,
             s.min_elevation,
             s.max_elevation,
             s.mean_elevation,
             s.mean_erosion_rate * 1.0e6,
             s.lake_fraction * 100.0,
+            s.mean_cover,
+            s.solver_passes,
         );
         write_png(&model, &format!("out/{tag}_{frame}.png"));
     }

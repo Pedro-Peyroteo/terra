@@ -199,6 +199,129 @@ fn isostatic_rebound_tracks_mean_erosion() {
     }
 }
 
+/// With deposition, a river must erode `1 + G` times the uplift to keep pace,
+/// because a fraction of what comes down from upstream settles on its bed. Its
+/// steady-state slope steepens accordingly (Yuan et al. 2019):
+/// `S = ((1 + G) U / K)^(1/n) (A / A0)^(-m/n)`.
+#[test]
+fn steady_state_with_deposition_steepens_by_one_plus_g() {
+    let deposition = 1.5;
+    let mut model = block(40, 1.0, 0.0);
+    model.params.deposition = deposition;
+    for _ in 0..4000 {
+        model.step();
+    }
+    let Params { m, uplift_rate, .. } = model.params;
+    let k = model.strat.materials[0].erodibility;
+    let mut checked = 0;
+    for i in 0..model.grid.len() {
+        let r = model.flow.receiver[i] as usize;
+        if r == i {
+            continue;
+        }
+        let rate = model.erosion_rate[i];
+        assert!(
+            (rate - uplift_rate).abs() < 1.0e-3 * uplift_rate,
+            "cell {i}: erosion {rate:e} has not converged to uplift {uplift_rate:e}"
+        );
+        assert!(model.cover.total(i) < 1.0e-6, "no sediment is stored at steady state");
+        let slope = (model.z[i] - model.z[r]) / model.flow.dist[i];
+        let expected =
+            (1.0 + deposition) * uplift_rate / k * (model.flow.area[i] / A0).powf(-m);
+        assert!(
+            (slope / expected - 1.0).abs() < 1.0e-2,
+            "cell {i}: slope {slope} vs predicted {expected}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 1400);
+    assert!(model.stats().solver_passes >= 2);
+}
+
+/// Rivers neither create nor destroy rock: what the land loses in a step is
+/// exactly what leaves through the outlets, and whatever is laid down on the
+/// way is recorded as sediment.
+#[test]
+fn river_sediment_is_conserved() {
+    let mut model = Scenario::Escarpment.build(72, 72, 3);
+    model.params.deposition = 1.0;
+    model.params.isostasy = 0.0;
+    model.params.inland_lowering = 0.0;
+    model.params.diffusivity = 0.0;
+    let cell_area = model.grid.dx * model.grid.dx;
+    let mut deposited_somewhere = false;
+    for _ in 0..40 {
+        let before = model.z.clone();
+        let cover_before: Vec<f64> = (0..before.len()).map(|i| model.cover.total(i)).collect();
+        model.step();
+        let lost: f64 = (0..before.len()).map(|i| before[i] - model.z[i]).sum::<f64>() * cell_area
+            / model.params.dt;
+        let exported = model.stats().sediment_export;
+        assert!(lost > 0.0);
+        assert!((lost / exported - 1.0).abs() < 1.0e-9, "land lost {lost}, outlets passed {exported}");
+        for i in 0..before.len() {
+            let rise = model.z[i] - before[i];
+            if rise > 1.0e-9 {
+                deposited_somewhere = true;
+                let gained = model.cover.total(i) - cover_before[i];
+                assert!((gained - rise).abs() < 1.0e-9, "cell {i} rose {rise} but gained {gained}");
+            }
+        }
+    }
+    assert!(deposited_somewhere, "the scarp foot should collect sediment");
+}
+
+/// A valley with a deep trench across it: the trench floods, and with
+/// deposition on, the river fills it with sediment and never overfills it.
+#[test]
+fn lakes_trap_sediment_until_they_are_full() {
+    let build = |deposition: f64| {
+        let grid = Grid::new(60, 7, 200.0);
+        let n = grid.len();
+        let mut z = vec![0.0; n];
+        let mut base = vec![false; n];
+        for i in 0..n {
+            let x = i % grid.nx;
+            z[i] = 200.0 - 2.0 * x as f64 + 0.01 * noise::white(x, i / grid.nx, 2);
+            if (30..40).contains(&x) {
+                z[i] -= 25.0;
+            }
+            base[i] = x == grid.nx - 1;
+        }
+        let params =
+            Params { dt: 2_000.0, diffusivity: 0.0, deposition, ..Params::default() };
+        Model::new(grid, z, base, vec![0.0; n], Stratigraphy::uniform(4.0e-3), params)
+    };
+    let trench = |model: &Model| -> f64 {
+        (0..model.grid.len())
+            .filter(|i| (30..40).contains(&(i % model.grid.nx)))
+            .map(|i| model.cover.total(i))
+            .sum()
+    };
+
+    let mut with = build(1.0);
+    let mut without = build(0.0);
+    let lakes = |model: &Model| model.flow.lake.iter().filter(|&&l| l).count();
+    assert!(lakes(&with) > 50, "the trench should start flooded");
+    // The upstream end of the trench, where the river enters and drops its load.
+    let inlet = with.grid.idx(30, 3);
+    let mut shown_as_sediment = false;
+    for _ in 0..25 {
+        with.step();
+        without.step();
+        shown_as_sediment |= with.material[inlet] == with.strat.sediment;
+        for i in 0..with.grid.len() {
+            if with.flow.lake[i] {
+                assert!(with.z[i] <= with.flow.filled[i] + 1.0e-9, "cell {i} was overfilled");
+            }
+        }
+    }
+    assert!(trench(&with) > 100.0, "sediment in the trench: {} m in total", trench(&with));
+    assert_eq!(trench(&without), 0.0);
+    assert!(lakes(&with) < lakes(&without), "{} vs {}", lakes(&with), lakes(&without));
+    assert!(shown_as_sediment, "the delta at the inlet should show as sediment");
+}
+
 /// The sea never moves; an inland outlet rises with rebound and wears down at
 /// the prescribed interior rate.
 #[test]
@@ -256,8 +379,10 @@ fn incision_cuts_through_a_thin_bed_within_one_step() {
     let dt = reference.params.dt;
     let all_soft = z_old / (1.0 + c(soft_k, dt));
     assert!(z_old - all_soft > bed, "the step must be long enough to cut through the bed");
-    let time_left = dt * (1.0 - bed / (z_old - all_soft));
-    let expected = (z_old - bed) / (1.0 + c(hard_k, time_left));
+    // The implicit update, inverted: time needed to lower the cell by `bed`.
+    let time_to_cut = bed / (c(soft_k, 1.0) * (z_old - bed));
+    assert!(time_to_cut < dt);
+    let expected = (z_old - bed) / (1.0 + c(hard_k, dt - time_to_cut));
 
     assert!((model.z[cell] - expected).abs() < 1.0e-9, "{} vs {expected}", model.z[cell]);
     assert_eq!(model.cover.total(cell), 0.0, "the bed is gone");

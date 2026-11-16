@@ -44,7 +44,8 @@ pub struct Stratigraphy {
     pub sediment: u8,
 }
 
-const SEDIMENT_COLOR: [f32; 3] = [0.72, 0.66, 0.50];
+/// Pale yellow, the usual map colour for young river deposits.
+const SEDIMENT_COLOR: [f32; 3] = [0.88, 0.80, 0.42];
 
 impl Stratigraphy {
     /// Build from materials and layers. A loose "Sediment" material is added,
