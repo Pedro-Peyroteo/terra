@@ -60,7 +60,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { color_mode: ColorMode::Rock, rivers: true, exaggeration: 5.0 }
+        Self { color_mode: ColorMode::Rock, rivers: true, exaggeration: 1.5 }
     }
 }
 

@@ -1137,9 +1137,11 @@ fn glacial_erosion_follows_the_sliding_law() {
     let mut model = Scenario::GlaciatedRange.build(64, 64, 5);
     // A low snowline, so the small map is sure to be glaciated.
     model.params.ela = 1200.0;
-    // Rivers neither cut nor deposit, so only the ice changes the land.
+    // Rivers neither cut nor deposit and nothing slides, so only the ice
+    // changes the land.
     model.params.k_scale = 0.0;
     model.params.deposition = 0.0;
+    model.params.critical_slope = f64::INFINITY;
     model.params.diffusivity = 0.0;
     model.params.multiple_flow = false;
     model.params.isostasy = 0.0;
@@ -1167,7 +1169,7 @@ fn glacial_erosion_follows_the_sliding_law() {
         let depth = before[i] + uplift[i] - model.z[i];
         let slope = (model.z[i] - model.z[r]) / model.flow.dist[i];
         let q = model.ice_flux[i] / dx;
-        let law = p.dt * coefficient * q.powf(0.8) * slope.max(0.0).powf(0.6);
+        let law = p.dt * coefficient * model.texture[i] * q.powf(0.8) * slope.max(0.0).powf(0.6);
         assert!(
             (depth - law).abs() < 1.0e-6 * law.max(1.0e-3),
             "cell {i}: lowered {depth} m, the law gives {law} m"
@@ -1215,6 +1217,9 @@ fn glaciers_cap_a_rising_range_near_the_snowline() {
     let run = |glaciers: bool| {
         let mut model = Scenario::GlaciatedRange.build(96, 96, 1);
         model.params.glaciers = glaciers;
+        // A snowline low enough that plenty of the bare range rises above
+        // it on this small map.
+        model.params.ela = 1100.0;
         let mut most_ice: f64 = 0.0;
         for _ in 0..1000 {
             model.step();
@@ -1232,4 +1237,143 @@ fn glaciers_cap_a_rising_range_near_the_snowline() {
     assert!(above_bare > 50, "the bare range should rise above the snowline: {above_bare} cells");
     assert!(above_iced * 4 < above_bare, "{above_iced} cells above the snowline with ice, {above_bare} without");
     assert!(high_iced < 0.9 * high_bare, "99th percentile {high_iced} m with ice, {high_bare} m without");
+}
+/// Mean gradient from each non-fixed cell to its lowest neighbour.
+fn steepest_descent(model: &Model, i: usize) -> f64 {
+    let n = model.grid.nx as i64;
+    let (x, y) = ((i as i64) % n, (i as i64) / n);
+    let mut best: f64 = 0.0;
+    for dy in -1..=1i64 {
+        for dx in -1..=1i64 {
+            let (u, v) = (x + dx, y + dy);
+            if (dx, dy) == (0, 0) || u < 0 || v < 0 || u >= n || v >= model.grid.ny as i64 {
+                continue;
+            }
+            let j = (v * n + u) as usize;
+            let len = model.grid.dx * ((dx * dx + dy * dy) as f64).sqrt();
+            best = best.max((model.z[i] - model.z[j]) / len);
+        }
+    }
+    best
+}
+
+/// Landslide debris travels down through the rivers like any other
+/// sediment: with landslides at work, what the land loses still all reaches
+/// the sea.
+#[test]
+fn landslides_conserve_rock() {
+    let mut model = Scenario::Escarpment.build(72, 72, 3);
+    model.params.critical_slope = 0.3;
+    model.params.deposition = 1.0;
+    model.params.isostasy = 0.0;
+    model.params.inland_lowering = 0.0;
+    model.params.diffusivity = 0.0;
+    model.params.highstand = 0.0;
+    model.params.cycle_sea_fall = 0.0;
+    let cell_area = model.grid.dx * model.grid.dx;
+    let mut slid = 0.0;
+    for _ in 0..30 {
+        let before = model.z.clone();
+        model.step();
+        slid += model.stats().landslide_rate;
+        let land: Vec<usize> = (0..before.len()).filter(|&i| !model.base_level[i]).collect();
+        let lost: f64 =
+            land.iter().map(|&i| before[i] - model.z[i]).sum::<f64>() * cell_area / model.params.dt;
+        let exported = model.stats().sediment_export;
+        assert!((lost / exported - 1.0).abs() < 1.0e-9, "land lost {lost}, the sea received {exported}");
+    }
+    assert!(slid > 0.0, "the escarpment wall should be failing");
+}
+
+/// Above the channel head there is no river: those cells neither cut nor
+/// receive deposits, so with nothing else at work they rise with the uplift.
+#[test]
+fn rivers_begin_only_where_enough_water_gathers() {
+    let mut model = block(40, 1.0, 0.0);
+    let channel_area = 12.0 * model.grid.dx * model.grid.dx;
+    model.params.channel_area = channel_area;
+    model.params.deposition = 1.0;
+    for _ in 0..50 {
+        model.step();
+    }
+    let (mut hillslope, mut channel) = (0, 0);
+    for i in 0..model.grid.len() {
+        if model.base_level[i] {
+            continue;
+        }
+        if model.flow.area[i] < channel_area {
+            assert_eq!(model.erosion_rate[i], 0.0, "hillslope cell {i} changed");
+            hillslope += 1;
+        } else if model.erosion_rate[i] > 0.0 {
+            channel += 1;
+        }
+    }
+    assert!(hillslope > 500 && channel > 50, "{hillslope} hillslope cells, {channel} channels cutting");
+}
+
+/// With rock that varies from place to place, steady state still means each
+/// channel erodes at the uplift rate, so its slope is set by its own rock:
+/// `S = U / (K t) (A/A0)^-m`, where `t` is the local texture multiplier.
+#[test]
+fn steady_state_with_rock_texture_follows_the_local_rock() {
+    let mut model = block(40, 1.0, 0.0);
+    model.params.texture_strength = 0.6;
+    model.params.texture_scale = 2000.0;
+    for _ in 0..2500 {
+        model.step();
+    }
+    let Params { m, uplift_rate, .. } = model.params;
+    let k = model.strat.materials[0].erodibility;
+    let (lowest, highest) = model
+        .texture
+        .iter()
+        .fold((f64::INFINITY, 0.0f64), |(lo, hi), &t| (lo.min(t), hi.max(t)));
+    assert!(highest / lowest > 3.0, "the rock should vary: {lowest} to {highest}");
+    for i in 0..model.grid.len() {
+        let r = model.flow.receiver[i] as usize;
+        if r == i {
+            continue;
+        }
+        let rate = model.erosion_rate[i];
+        assert!((rate / uplift_rate - 1.0).abs() < 1.0e-3, "cell {i}: erosion {rate:e}");
+        let slope = (model.z[i] - model.z[r]) / model.flow.dist[i];
+        let expected = uplift_rate / (k * model.texture[i]) * (model.flow.area[i] / A0).powf(-m);
+        assert!((slope / expected - 1.0).abs() < 1.0e-2, "cell {i}: slope {slope} vs {expected}");
+    }
+}
+
+/// Under fast uplift, hillslopes steepen until they fail, so landslides hold
+/// them near the threshold angle however fast the land rises (Burbank et al.
+/// 1996; Montgomery & Brandon 2002). Without landslides they grow far
+/// steeper.
+#[test]
+fn landslides_hold_hillslopes_near_the_threshold_angle() {
+    let critical = 0.6;
+    let run = |landslides: bool| {
+        let mut model = block(48, 1.0, 0.01);
+        model.params.uplift_rate = 2.0e-3;
+        model.params.dt = 5_000.0;
+        model.params.channel_area = 8.0 * model.grid.dx * model.grid.dx;
+        if landslides {
+            model.params.critical_slope = critical;
+        }
+        for _ in 0..1500 {
+            model.step();
+        }
+        let channel_area = model.params.channel_area;
+        let slopes: Vec<f64> = (0..model.grid.len())
+            .filter(|&i| !model.base_level[i] && model.flow.area[i] < channel_area)
+            .map(|i| steepest_descent(&model, i))
+            .collect();
+        let mean = slopes.iter().sum::<f64>() / slopes.len() as f64;
+        let max = slopes.iter().copied().fold(0.0, f64::max);
+        let near = slopes.iter().filter(|&&s| s > 0.8 * critical).count() as f64 / slopes.len() as f64;
+        (mean, max, near)
+    };
+    let (mean_free, max_free, _) = run(false);
+    let (mean, max, near) = run(true);
+    assert!(max_free > 2.0 * critical, "without landslides slopes should grow steep: max {max_free}");
+    assert!(mean_free > mean, "{mean_free} vs {mean}");
+    assert!(max < 1.2 * critical, "with landslides the steepest hillslope is {max}");
+    assert!(near > 0.4, "most hillslopes should sit near the threshold: {near}");
 }

@@ -90,6 +90,24 @@ against known solutions.
   glacial buzzsaw: with ice, land above the 1500 m snowline falls from 3.6%
   of the map to 0.2% and the highest peak from 2187 m to 1632 m.
 
+- **Accuracy pass A1: hillslopes and rock texture.** Rivers now begin only
+  where enough water gathers (a channel-head drainage area); above that,
+  hillslope cells pass their debris straight down to the channels. Slopes
+  steeper than a threshold angle fail as landslides, found exactly in one
+  pass, with the debris joining the rivers' load. Rock erodibility varies
+  smoothly from place to place. Tested: no slope left above the threshold
+  and none lowered more than needed; rock conserved through landslides;
+  no river activity above the channel head; at steady state each channel's
+  slope follows its own rock; and under fast uplift landslides hold
+  hillslopes near the threshold angle, as in real ranges (Burbank et al.
+  1996; Montgomery & Brandon 2002). Landslides roughly doubled the
+  escarpment's erosion, because before them the ridges between gorges
+  never came down; its rock resistances (and the lava plateau's) were
+  halved to restore the earlier retreat. The escarpment now has a scalloped
+  wall of amphitheatre-headed valleys over branching river networks, and
+  the parallel grain is largely gone. Default vertical exaggeration dropped
+  from 5x to 1.5x, which was much of the spiky look. No slower per step.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -100,7 +118,7 @@ Agreed to come after the numbered slices.
 
 - **Accuracy pass** (in progress). Things the model gets wrong or leaves out
   that change its results, in the order they will be done:
-  - **A1. Hillslopes and rock texture.** Rivers begin only where enough
+  - **A1. Hillslopes and rock texture** (done). Rivers begin only where enough
     water gathers (a channel-head threshold), with hillslope processes above
     them; slopes steeper than a threshold angle fail as landslides; rock
     varies from place to place within each material. Together these set
@@ -163,11 +181,11 @@ Agreed to come after the numbered slices.
 
 ## Backlog
 
-- **Polishing pass on how terrain looks.** Mountains currently read as sharp,
-  unnatural spikes. Likely causes, to be confirmed: nothing limits how steep a
-  slope can get (see landslides below); rivers are assumed to start at every
-  cell, so ridges are one cell wide; the default 5x vertical exaggeration; and
-  flat per-vertex shading with no smoothing or atmosphere.
+- **Polishing pass on how terrain looks.** Mountains read as sharp,
+  unnatural spikes. Three causes are now dealt with: nothing limited how
+  steep a slope could get, rivers started in every cell, and the default
+  vertical exaggeration was 5x (all A1). Left: flat per-vertex shading with
+  no smoothing, ambient light or atmosphere.
 - Faults and lateral tectonic motion, and a sea that floods land lowered
   below sea level: together these would let the lava plateau rift and
   become the escarpment scenario's starting point.
@@ -179,7 +197,17 @@ Agreed to come after the numbered slices.
 ## Known limitations
 
 - Rock resistances in the scenarios are plausible relative values, tuned so
-  erosion rates fall in a realistic range. They are not measurements.
+  erosion rates fall in a realistic range. They are not measurements. The
+  escarpment's and lava plateau's were halved when landslides were added.
+- Hillslopes (A1): a landslide happens within a step and drops its debris
+  into the river system at the failed cell; there is no runout, deposit or
+  dammed lake. The threshold angle applies between neighbouring cells
+  250 to 400 m apart, so it is a mean slope, not a cliff. The channel-head
+  area is larger than real channel heads because cells are large. Rock
+  texture is the same at every depth. If the escarpment's wall ever
+  reaches the inland map edge, the edge cells (which stand for the
+  continent beyond) remain as a wall, since landslides do not move fixed
+  cells.
 - Cliffs are smaller than a grid cell, so walls appear as steep slopes.
 - Lava flows are not cooled or slowed: a flow unit stops only when it runs
   out of lava, so its reach is set by the volume it is given (scaled to the
@@ -237,13 +265,10 @@ Agreed to come after the numbered slices.
 - When a river meets sediment and rock in one step, incoming sediment is
   re-eroded at the erodibility of whatever is at the top of the column, as in
   the published scheme.
-- The escarpment's coastal plain now grows branching river networks rather
-  than straight parallel rivers, clearly so on a 512 x 512 grid. A finer
-  grain of parallel valleys, one or two cells apart, remains and shows most
-  on small grids. That part is structural rather than a routing artefact:
-  nothing in the model sets a valley spacing wider than one cell, and the
-  rock is perfectly uniform. Candidate fixes are in the backlog (rock
-  heterogeneity, a hillslope length).
+- The parallel grain of valleys on the escarpment's coastal side, which
+  survived the change to shared flow, is largely gone since A1: rivers now
+  begin only where enough water gathers, and the rock varies. Some
+  alignment with the slope remains, as it does on real tilted surfaces.
 - Floods: the threshold `Psi` and the flood variability `k` are settings,
   not measurements, and one flood climate applies to the whole map. Real
   floods are flashier where it is drier, which the model does not link to

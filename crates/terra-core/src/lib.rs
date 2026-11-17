@@ -28,6 +28,7 @@ pub mod flexure;
 pub mod flood;
 pub mod flow;
 pub mod glacier;
+pub mod hillslope;
 pub mod lava;
 mod maths;
 pub mod model;

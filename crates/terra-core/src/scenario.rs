@@ -83,6 +83,22 @@ impl Scenario {
     }
 }
 
+/// Drainage area, m², above which a channel forms. Field studies find
+/// channel heads at about 1e3 to 1e5 m² on steep ground and more on gentle
+/// ground (Montgomery & Dietrich 1988, 1992); this is at the large end
+/// because the scenarios' cells are 6e4 to 1.6e5 m², and a smaller area
+/// could not be told apart from a single cell.
+const CHANNEL_AREA: f64 = 5.0e5;
+/// Threshold hillslope gradient, about 33 degrees: rapidly rising ranges
+/// hold their mean hillslopes near 30 to 35 degrees (Burbank et al. 1996;
+/// Montgomery & Brandon 2002).
+const CRITICAL_SLOPE: f64 = 0.65;
+/// Rock texture: a spread of 0.5 in ln(erodibility), about a factor of 1.6
+/// either way, varying over about 3 km. Plausible guesses, for the
+/// validation pass to calibrate.
+const TEXTURE_STRENGTH: f64 = 0.5;
+const TEXTURE_SCALE: f64 = 3000.0;
+
 fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -147,12 +163,16 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
     }
 
     // Flat-lying Karoo-style succession, top down. Erodibilities are relative
-    // resistances chosen to be plausible, not measured values.
+    // resistances chosen to be plausible, not measured values. They were
+    // halved when landslides were added (accuracy pass A1): without
+    // landslides the ridges between gorges never came down, and the old
+    // values had been tuned to make up for it. Halved, the wall retreats as
+    // fast as before.
     let strat = Stratigraphy::stack(&[
-        ("Flood basalt", 1300.0, 0.15e-3, color::BASALT),
-        ("Massive sandstone", 1150.0, 0.1e-3, color::CAVE_SANDSTONE),
-        ("Red mudstone", 800.0, 0.6e-3, color::RED_BEDS),
-        ("Mudstone and sandstone", 0.0, 0.35e-3, color::MUDSTONE),
+        ("Flood basalt", 1300.0, 0.075e-3, color::BASALT),
+        ("Massive sandstone", 1150.0, 0.05e-3, color::CAVE_SANDSTONE),
+        ("Red mudstone", 800.0, 0.3e-3, color::RED_BEDS),
+        ("Mudstone and sandstone", 0.0, 0.175e-3, color::MUDSTONE),
     ]);
 
     let params = Params {
@@ -186,6 +206,12 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         cycle_period: 100_000.0,
         cycles_from: 147.4e6,
         cycle_sea_fall: 120.0,
+        // Hillslopes and rock texture (accuracy pass, A1).
+        channel_area: CHANNEL_AREA,
+        critical_slope: CRITICAL_SLOPE,
+        texture_strength: TEXTURE_STRENGTH,
+        texture_scale: TEXTURE_SCALE,
+        texture_seed: seed,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
@@ -219,10 +245,10 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
     // The plain's own rocks, top down, with a sill of dolerite intruded into
     // the mudstones. Erodibilities are plausible relative values.
     let materials = vec![
-        Material::new("Massive sandstone", 0.1e-3, color::CAVE_SANDSTONE),
-        Material::new("Red mudstone", 0.6e-3, color::RED_BEDS),
-        Material::new("Dolerite", 0.08e-3, color::DOLERITE),
-        Material::new("Mudstone and sandstone", 0.35e-3, color::MUDSTONE),
+        Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE),
+        Material::new("Red mudstone", 0.3e-3, color::RED_BEDS),
+        Material::new("Dolerite", 0.04e-3, color::DOLERITE),
+        Material::new("Mudstone and sandstone", 0.175e-3, color::MUDSTONE),
     ];
     let layers = vec![
         Layer { material: 0, base: 600.0 },
@@ -232,7 +258,7 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         Layer { material: 3, base: 0.0 },
     ];
     let mut strat = Stratigraphy::new(materials, layers);
-    let lava = strat.add_material(Material::new("Flood basalt", 0.15e-3, color::BASALT));
+    let lava = strat.add_material(Material::new("Flood basalt", 0.075e-3, color::BASALT));
 
     let params = Params {
         dt: 25_000.0,
@@ -244,6 +270,12 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         deposition: 1.0,
         multiple_flow: true,
         flow_exponent: 1.0,
+        // Hillslopes and rock texture (accuracy pass, A1).
+        channel_area: CHANNEL_AREA,
+        critical_slope: CRITICAL_SLOPE,
+        texture_strength: TEXTURE_STRENGTH,
+        texture_scale: TEXTURE_SCALE,
+        texture_seed: seed,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![0.0; n], strat, params);
@@ -337,6 +369,12 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
         orographic: true,
         wind_from: 0.0,
         precipitation: 0.8,
+        // Hillslopes and rock texture (accuracy pass, A1).
+        channel_area: CHANNEL_AREA,
+        critical_slope: CRITICAL_SLOPE,
+        texture_strength: TEXTURE_STRENGTH,
+        texture_scale: TEXTURE_SCALE,
+        texture_seed: seed,
         ..Params::default()
     };
     Model::new(grid, z, base, uplift, strat, params)

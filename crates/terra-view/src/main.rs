@@ -253,6 +253,27 @@ impl Panel {
         changed |= slider(ui, &mut p.m, 0.3..=0.7, false, "Area exponent m");
         changed |= slider(ui, &mut p.n, 0.7..=2.0, false, "Slope exponent n");
 
+        egui::CollapsingHeader::new("Hillslopes and rock").id_salt("hillslopes").show(ui, |ui| {
+            let mut km2 = p.channel_area / 1.0e6;
+            changed |= slider(ui, &mut km2, 0.0..=3.0, false, "Channel head area (km2)");
+            p.channel_area = km2 * 1.0e6;
+            let mut landslides = p.critical_slope.is_finite();
+            if ui.checkbox(&mut landslides, "Landslides").changed() {
+                p.critical_slope = if landslides { 0.65 } else { f64::INFINITY };
+                changed = true;
+            }
+            if landslides {
+                let mut degrees = p.critical_slope.atan().to_degrees();
+                changed |= slider(ui, &mut degrees, 10.0..=60.0, false, "Landslide angle (deg)");
+                p.critical_slope = degrees.to_radians().tan();
+            }
+            changed |= slider(ui, &mut p.texture_strength, 0.0..=1.5, false, "Rock texture");
+            if p.texture_strength > 0.0 {
+                let mut km = p.texture_scale / 1000.0;
+                changed |= slider(ui, &mut km, 0.5..=20.0, true, "Texture scale (km)");
+                p.texture_scale = km * 1000.0;
+            }
+        });
         egui::CollapsingHeader::new("Sea level and ice").id_salt("sea-ice").show(ui, |ui| {
             changed |= slider(ui, &mut p.sea_level, -200.0..=300.0, false, "Sea level (m)");
             changed |= slider(ui, &mut p.highstand, 0.0..=300.0, false, "Highstand (m)");
@@ -379,6 +400,11 @@ impl Panel {
                     s.max_ice,
                     s.ela
                 ));
+                ui.end_row();
+            }
+            if self.params.critical_slope.is_finite() {
+                ui.label("Landslides");
+                ui.label(format!("{:.1} m/Myr on average", s.landslide_rate * 1.0e6));
                 ui.end_row();
             }
             ui.label("Plate motion");
@@ -591,7 +617,7 @@ impl ApplicationHandler for App {
 /// Run a scenario without a window and save one rendered frame.
 ///
 /// Arguments: `<png path> [escarpment|lava|belt|block] [steps] [grid size]
-/// [rock|elevation|erosion|rain|deposits|plate]`.
+/// [rock|elevation|erosion|rain|deposits|plate] [vertical exaggeration]`.
 fn capture(args: &[String]) {
     let path = args.first().expect("usage: --capture <png> [scenario] [steps] [size]");
     let scenario = parse_scenario(args.get(1).map(String::as_str).unwrap_or("escarpment"));
@@ -623,7 +649,8 @@ fn capture(args: &[String]) {
         "plate" => ColorMode::PlateMotion,
         other => panic!("unknown colour mode {other:?}"),
     };
-    terrain.draw(&device, &queue, &camera, &View { color_mode, ..View::default() });
+    let exaggeration: f32 = args.get(5).map_or(View::default().exaggeration, |s| s.parse().expect("exaggeration"));
+    terrain.draw(&device, &queue, &camera, &View { color_mode, exaggeration, ..View::default() });
     let (width, height, pixels) = terrain.read_pixels(&device, &queue).expect("read frame");
 
     if let Some(dir) = std::path::Path::new(path).parent() {

@@ -5,6 +5,7 @@ use crate::flexure::Flexure;
 use crate::flood::FloodLaw;
 use crate::flow::{Flow, Routing};
 use crate::glacier;
+use crate::hillslope::{self, Landslides};
 use crate::lava::Volcanism;
 use crate::maths;
 use crate::sea;
@@ -132,6 +133,21 @@ pub struct Params {
     pub sliding_fraction: f64,
     /// Glacial erosion per metre of sliding (dimensionless).
     pub glacial_erodibility: f64,
+
+    /// Drainage area, m², below which no channel forms: rivers neither cut
+    /// nor deposit there, and the land is shaped by hillslope processes.
+    /// Measured at the reference rainfall, so drier ground needs a larger
+    /// catchment. 0 means a river begins in every cell.
+    pub channel_area: f64,
+    /// Steepest gradient (rise over run) a hillslope holds before failing in
+    /// landslides. Infinite means no landslides.
+    pub critical_slope: f64,
+    /// Rock texture: the standard deviation of the natural log of a
+    /// multiplier on erodibility that varies smoothly from place to place,
+    /// over distances of about `texture_scale` metres. 0 means uniform rock.
+    pub texture_strength: f64,
+    pub texture_scale: f64,
+    pub texture_seed: u64,
 }
 
 impl Default for Params {
@@ -173,6 +189,11 @@ impl Default for Params {
             max_accumulation: 2.0,
             sliding_fraction: 0.5,
             glacial_erodibility: 1.0e-4,
+            channel_area: 0.0,
+            critical_slope: f64::INFINITY,
+            texture_strength: 0.0,
+            texture_scale: 3000.0,
+            texture_seed: 1,
         }
     }
 }
@@ -214,6 +235,8 @@ pub struct Stats {
     pub ice_fraction: f64,
     /// Thickest ice on the map, m.
     pub max_ice: f64,
+    /// Mean rate at which landslides lowered the land in the last step, m/yr.
+    pub landslide_rate: f64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -338,6 +361,8 @@ pub struct Model {
     pub ice: Vec<f64>,
     /// Ice flux leaving each cell in the last step, m³/yr.
     pub ice_flux: Vec<f64>,
+    /// Multiplier on erodibility at each cell from the rock's texture.
+    pub texture: Vec<f64>,
 
     /// For each cell, the material of the dyke cutting it, or `NO_INTRUSION`.
     intrusion: Vec<u8>,
@@ -351,6 +376,11 @@ pub struct Model {
     sea_rise: f64,
     /// Rock eroded by ice at each cell in the last step, m.
     glacial: Vec<f64>,
+    /// Rock brought down by landslides at each cell in the last step, m.
+    slid: Vec<f64>,
+    landslides: Landslides,
+    /// The settings `texture` was made with.
+    texture_for: (f64, f64, u64),
     flood_stack: Vec<u32>,
     orography: Orography,
     flexure: Flexure,
@@ -423,6 +453,10 @@ impl Model {
             sea_rise: 0.0,
             ice_flux: vec![0.0; n],
             glacial: vec![0.0; n],
+            slid: vec![0.0; n],
+            landslides: Landslides::new(n),
+            texture: vec![1.0; n],
+            texture_for: (0.0, 0.0, 0),
             flood_stack: Vec::new(),
             law: FloodLaw::none(),
             orography: Orography::new(&grid),
@@ -436,6 +470,7 @@ impl Model {
             drops: Vec::with_capacity(2 * n),
             inflow: vec![0.0; n],
         };
+        model.update_texture();
         model.update_climate(0.0, model.params.dt);
         for i in 0..n {
             if model.ocean[i] {
@@ -449,6 +484,16 @@ impl Model {
         model.update_surface();
         model.route();
         model
+    }
+
+    /// Remake the rock texture if its settings have changed.
+    fn update_texture(&mut self) {
+        let p = &self.params;
+        let wanted = (p.texture_strength, p.texture_scale, p.texture_seed);
+        if wanted != self.texture_for {
+            self.texture = hillslope::texture(&self.grid, wanted.0, wanted.1, wanted.2);
+            self.texture_for = wanted;
+        }
     }
 
     /// Sea level and snowline for the step starting at `from`, averaged over
@@ -667,6 +712,17 @@ impl Model {
         self.lava_added = self.erupt(dt);
         self.scratch.copy_from_slice(&self.z);
 
+        // Slopes made too steep by uplift or by last step's cutting fail.
+        // The debris joins the rivers' load where it falls.
+        self.update_texture();
+        let critical = self.params.critical_slope;
+        self.landslides.trim(&self.grid, &mut self.z, &self.fixed, critical, &mut self.slid);
+        for i in 0..n_cells {
+            if self.slid[i] > 0.0 {
+                self.cover.erode(i, self.slid[i]);
+            }
+        }
+
         self.route();
         self.glaciers(dt);
         self.rivers(dt);
@@ -784,6 +840,7 @@ impl Model {
         // Then erode from the outlets up, each cell solved implicitly
         // against its receiver's new elevation, as for the rivers.
         let coefficient = glacial_erodibility * sliding_fraction * glacier::speed_coefficient();
+        // (Each cell's own coefficient is scaled by the rock's texture.)
         let no_threshold = FloodLaw::none();
         for k in 0..count {
             let i = self.flow.stack[k] as usize;
@@ -794,7 +851,7 @@ impl Model {
             }
             let len = self.flow.dist[i];
             let (z_old, z_r) = (self.z[i], self.z[r]);
-            let rate = coefficient * maths::pow(flux, glacier::FLUX_EXPONENT);
+            let rate = coefficient * self.texture[i] * maths::pow(flux, glacier::FLUX_EXPONENT);
             let below = [(z_r, 1.0 / maths::pow(len, glacier::SLOPE_EXPONENT))];
             let exponent = glacier::SLOPE_EXPONENT;
             let z_new = solve_incision(z_old, rate, dt, &below, exponent, &no_threshold, z_old);
@@ -832,7 +889,7 @@ impl Model {
     /// the surface stops changing. With `G = 0` one sweep is exact and
     /// sediment leaves the model as soon as it is eroded.
     fn rivers(&mut self, dt: f64) {
-        let Params { m, n, k_scale, deposition, .. } = self.params;
+        let Params { m, n, k_scale, deposition, channel_area, .. } = self.params;
         let Params { erosion_threshold, flood_variability, discharge_exponent, .. } = self.params;
         if !self.law.matches(erosion_threshold, flood_variability, discharge_exponent) {
             self.law = FloodLaw::new(erosion_threshold, flood_variability, discharge_exponent);
@@ -855,7 +912,14 @@ impl Model {
         for k in 0..count {
             let i = self.flow.stack[k] as usize;
             let top = self.z[i];
-            self.power[i] = k_scale * maths::pow(self.flow.area[i] / A0, m);
+            // Above the channel head there is no river: hillslope cells pass
+            // whatever reaches them straight down to the channels.
+            let channel = self.flow.area[i] >= channel_area;
+            self.power[i] = if channel {
+                k_scale * self.texture[i] * maths::pow(self.flow.area[i] / A0, m)
+            } else {
+                0.0
+            };
             let mut node = RiverNode {
                 first_drop: self.drops.len() as u32,
                 drops: 0,
@@ -871,7 +935,7 @@ impl Model {
                 cap_below: 0.0,
                 rate_below: 0.0,
                 gain: 0.0,
-                source: self.glacial[i],
+                source: self.glacial[i] + self.slid[i],
             };
             if self.sea[i] {
                 node.kind = NodeKind::Sea;
@@ -926,7 +990,7 @@ impl Model {
                     // sediment; treat it as having a trickle so the share
                     // that settles stays finite.
                     let discharge = self.flow.area[i].max(MIN_RUNOFF * cell_area);
-                    node.gain = deposition * cell_area / discharge;
+                    node.gain = if channel { deposition * cell_area / discharge } else { 0.0 };
                 }
             }
             self.nodes.push(node);
@@ -1151,6 +1215,7 @@ impl Model {
         s.sea_fraction = self.sea.iter().filter(|&&w| w).count() as f64 / n;
         s.ice_fraction = self.ice.iter().filter(|&&h| h > 0.0).count() as f64 / n;
         s.max_ice = self.ice.iter().copied().fold(0.0, f64::max);
+        s.landslide_rate = self.slid.iter().sum::<f64>() / n / self.params.dt;
         s.erupting = self.lava_added > 0.0;
         s
     }
