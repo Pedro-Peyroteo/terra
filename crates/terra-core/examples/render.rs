@@ -16,6 +16,7 @@ fn main() {
         "escarpment" => Scenario::Escarpment,
         "lava" => Scenario::LavaPlateau,
         "belt" => Scenario::MountainBelt,
+        "ice" => Scenario::GlaciatedRange,
         "block" => Scenario::UpliftingBlock,
         other => panic!("unknown scenario {other:?}: use escarpment, belt or block"),
     };
@@ -52,7 +53,7 @@ fn main() {
         println!(
             "{:8.2} Myr  elev {:6.0}..{:6.0} m (mean {:6.0})  erosion {:7.2} m/Myr  \
              lakes {:5.2}%  cover {:7.2} m  passes {}  lava {:6.0} km3  \
-             rain {:.2}..{:.2} (mean {:.2}) m/yr",
+             rain {:.2}..{:.2} (mean {:.2}) m/yr  sea {:5.0} m ({:4.1}%)  ice {:4.1}% (max {:3.0} m, ELA {:4.0} m)",
             model.time / 1.0e6,
             s.min_elevation,
             s.max_elevation,
@@ -65,6 +66,11 @@ fn main() {
             s.rain_min,
             s.rain_max,
             s.rain_mean,
+            s.sea_level,
+            s.sea_fraction * 100.0,
+            s.ice_fraction * 100.0,
+            s.max_ice,
+            s.ela,
         );
         write_png(&model, &format!("out/{tag}_{frame}.png"));
     }

@@ -44,8 +44,10 @@ pub struct Snapshot {
     /// (square km), erosion rate (m/Myr).
     pub cells: Vec<[f32; 4]>,
     /// Per cell: precipitation (m/yr), thickness of deposited cover (m),
-    /// vertical plate motion (m/Myr), unused.
+    /// vertical plate motion (m/Myr), and ice thickness (m) or -1 for sea.
     pub extras: Vec<[f32; 4]>,
+    /// Sea level over the last step, m.
+    pub sea_level: f64,
     pub params: Params,
     /// The material table: bedrock materials first, then sediment.
     pub layers: Vec<LayerInfo>,
@@ -69,7 +71,7 @@ impl Snapshot {
                     model.precipitation[i] as f32,
                     model.cover.total(i) as f32,
                     (model.rebound[i] * 1.0e6) as f32,
-                    0.0,
+                    if model.sea[i] { -1.0 } else { model.ice[i] as f32 },
                 ]
             })
             .collect();
@@ -91,6 +93,7 @@ impl Snapshot {
             step_ms,
             cells,
             extras,
+            sea_level: model.sea_level,
             params: model.params.clone(),
             layers,
         }

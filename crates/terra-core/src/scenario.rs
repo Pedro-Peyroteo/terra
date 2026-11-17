@@ -14,15 +14,18 @@ pub enum Scenario {
     LavaPlateau,
     /// A band of sustained uplift cutting through tilted hard and soft beds.
     MountainBelt,
+    /// The mountain belt rising through an ice age.
+    GlaciatedRange,
     /// A uniformly uplifting block of uniform rock: the textbook test case.
     UpliftingBlock,
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 4] = [
+    pub const ALL: [Scenario; 5] = [
         Scenario::Escarpment,
         Scenario::LavaPlateau,
         Scenario::MountainBelt,
+        Scenario::GlaciatedRange,
         Scenario::UpliftingBlock,
     ];
 
@@ -31,6 +34,7 @@ impl Scenario {
             Scenario::Escarpment => "Rifted-margin escarpment",
             Scenario::LavaPlateau => "Lava plateau",
             Scenario::MountainBelt => "Mountain belt",
+            Scenario::GlaciatedRange => "Glaciated range",
             Scenario::UpliftingBlock => "Uplifting block",
         }
     }
@@ -40,7 +44,9 @@ impl Scenario {
             Scenario::Escarpment => {
                 "A lava-capped plateau is left standing beside a new coastline (east). \
                  Rivers draining to the coast eat back into the plateau; the hard cap over \
-                 soft sediments holds up a retreating wall. Inspired by the Drakensberg."
+                 soft sediments holds up a retreating wall. Inspired by the Drakensberg. \
+                 The sea rises about 150 m and falls again mid-run, as in the Late \
+                 Cretaceous, and ice-age cycles lower it at the end."
             }
             Scenario::LavaPlateau => {
                 "A sedimentary plain is buried by flood basalt: for three million years \
@@ -51,6 +57,12 @@ impl Scenario {
             Scenario::MountainBelt => {
                 "Rock rises along a central belt and drains north and south. Tilted hard \
                  and soft beds are exhumed into strike ridges and valleys."
+            }
+            Scenario::GlaciatedRange => {
+                "The mountain belt again, rising faster, through an ice age at high \
+                 latitude. Every 100,000 years the snowline drops from 1500 m to 700 m \
+                 and the sea 120 m, then both recover. Glaciers grow on the peaks and \
+                 grind them down toward the snowline."
             }
             Scenario::UpliftingBlock => {
                 "Uniform rock, uniform uplift, sea on all sides. Relief grows until \
@@ -65,6 +77,7 @@ impl Scenario {
             Scenario::Escarpment => escarpment(nx, ny, seed),
             Scenario::LavaPlateau => lava_plateau(nx, ny, seed),
             Scenario::MountainBelt => mountain_belt(nx, ny, seed),
+            Scenario::GlaciatedRange => glaciated_range(nx, ny, seed),
             Scenario::UpliftingBlock => uplifting_block(nx, ny, seed),
         }
     }
@@ -162,6 +175,17 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         // Calibrated so the wall gets up to about two metres a year and
         // the interior about half a metre, as the Drakensberg does.
         storm_fraction: 0.008,
+        // Model time 0 stands for about 150 million years ago. A stylised
+        // sea-level history, not a reconstruction: a 150 m highstand
+        // peaking 90 million years ago, shaped like the Late Cretaceous high
+        // of long-term curves (whose height estimates run from about 100 to
+        // 250 m), then ice-age cycles over the last 2.6 million years.
+        highstand: 150.0,
+        highstand_time: 60.0e6,
+        highstand_width: 25.0e6,
+        cycle_period: 100_000.0,
+        cycles_from: 147.4e6,
+        cycle_sea_fall: 120.0,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
@@ -316,6 +340,24 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
         ..Params::default()
     };
     Model::new(grid, z, base, uplift, strat, params)
+}
+
+fn glaciated_range(nx: usize, ny: usize, seed: u64) -> Model {
+    let mut model = mountain_belt(nx, ny, seed);
+    let p = &mut model.params;
+    // Rising twice as fast as the mountain belt. Its peaks still reach only
+    // about 2 km, because higher ground wrings more rain from the wind and
+    // erodes faster.
+    p.uplift_rate = 2.0e-3;
+    // Snowlines of a high-latitude range, like Patagonia's or Norway's:
+    // about 1500 m between glacials and 800 m lower at glacial maxima. Sea
+    // level falls 120 m at each maximum, as at the last one.
+    p.glaciers = true;
+    p.ela = 1500.0;
+    p.cycle_period = 100_000.0;
+    p.cycle_ela_fall = 800.0;
+    p.cycle_sea_fall = 120.0;
+    model
 }
 
 fn uplifting_block(nx: usize, ny: usize, seed: u64) -> Model {

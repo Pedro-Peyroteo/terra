@@ -74,10 +74,25 @@ against known solutions.
   retreat by about 7% over 75 Myr, at 2.5 times the cost per step, and the
   right threshold is unknown until it can be calibrated (validation pass).
 
+- **Slice 6c: ice and sea level.** Sea level now changes over time: a set
+  level, a long-term highstand, and glacial cycles averaged over each step so
+  long steps see their mean instead of a false pattern. Low land joined to
+  the open sea floods; rivers end at the shore, cut no lower than the sea
+  surface, and build deltas into flooded land up to sea level. Glaciers form
+  above a snowline: steady-state ice flux is the mass balance gathered
+  upstream, thickness and speed come from Glen's flow law in the shallow-ice
+  approximation, and erosion is proportional to sliding speed (Humphrey &
+  Raymond 1994; Herman et al. 2015), solved implicitly like the rivers, with
+  the rock handed to the rivers as sediment. The same cycles lower the
+  snowline. Tested against a glacier's analytic snout position, the sliding
+  law cell by cell, mass balance with ice and rivers together, and the
+  step-averaged cycle. A new scenario, the glaciated range, shows the
+  glacial buzzsaw: with ice, land above the 1500 m snowline falls from 3.6%
+  of the map to 0.2% and the highest peak from 2187 m to 1632 m.
+
 ## Slices
 
-6c. **Ice and sea level.** Glacial erosion, and a sea level that changes
-   over time.
+All numbered slices are done; what remains is in the later passes below.
 
 ## Later passes
 
@@ -85,20 +100,31 @@ Agreed to come after the numbered slices.
 
 - **Accuracy pass.** Things the model gets wrong or leaves out that change
   its results:
-  - Rifting: faults, and a sea that floods land lowered below sea level, so
+  - Rifting: faults, and the slow sinking of a rifted margin as it cools, so
     the lava plateau can break up and become the escarpment's starting point
-    instead of the two being separate scenarios.
+    instead of the two being separate scenarios. The sea already floods low
+    land (slice 6c); what is missing is land that sinks below it. Without
+    it, the escarpment's coast rises with isostatic rebound faster than its
+    highstand rises, and the highstand never floods it.
   - Lava that cools: flow reach set by cooling and effusion rate rather than
     by a volume chosen to suit the map.
   - Rock that varies from place to place, and a hillslope length (both
     described in the backlog below), which set valley spacing.
-  - Offshore deposition, and different densities for rock, lava and sediment.
+  - Offshore deposition below sea level, building shelves and slopes (today
+    sediment only fills flooded land up to sea level, as deltas), and
+    different densities for rock, lava and sediment. The weight of sea water
+    and of ice on the plate is not counted either.
+  - Glaciers: mass balance taken on the ice surface rather than the bed;
+    ice that flows by its surface slope and spreads across a valley (today
+    it follows one flow path one cell wide, so troughs are not U-shaped and
+    cannot be overdeepened below their outlet); erodibility that depends on
+    the rock; moraines; rivers that stop cutting under thick ice.
 - **Validation pass.** Load real elevation data (the Drakensberg first) and
   compare measurable statistics: slope against drainage area, the spread of
   elevations, relief, escarpment shape. Use them, and published erosion
   rates, to calibrate the settings that are currently plausible guesses:
-  rock resistances, the erosion threshold and flood variability, and the
-  rain model's storm time. Needs data downloaded, which will be asked about
+  rock resistances, the erosion threshold and flood variability, the rain
+  model's storm time, and the snowline and glacial erodibility. Needs data downloaded, which will be asked about
   first.
 - **Feature pass: customisable starting conditions.** Choose the starting
   surface, rock layers, map edges, fissures and timings in the viewer rather
@@ -110,7 +136,8 @@ Agreed to come after the numbered slices.
   lava flows are about three cells wide, a wall narrower than a cell cannot
   be resolved).
 - **Display pass.** Dykes that stand out from the basalt they cut; a view of
-  thin surface deposits (currently hidden below 5 m); the terrain polishing
+  thin surface deposits (currently hidden below 5 m); the snowline drawn on
+  the terrain, and an ice-thickness colour view; the terrain polishing
   described in the backlog.
 - **Docs pass.** A short handbook for using the tool: running it, what each
   scenario shows, what every control means physically and its sensible
@@ -182,8 +209,19 @@ Agreed to come after the numbered slices.
   and Poisson's ratio are fixed constants.
 - Dykes are real but hard to see in the lava plateau: they are the same
   colour family as the basalt they cut and are buried by later flows.
-- Sediment that reaches the sea or an inland map edge leaves the model. There
-  is no offshore deposition, so coasts do not build out.
+- Sediment that reaches the open sea beyond the map, or an inland map edge,
+  leaves the model. Within the map it fills flooded land up to sea level,
+  building deltas, but never settles below sea level.
+- Sea level and ice: a step longer than a tenth of a glacial cycle sees the
+  cycle's average, not the cycle (the viewer says so). The escarpment's
+  sea-level history is stylised, not a reconstruction. In the glaciated
+  range the forelands start at sea level, so with the sea swinging between
+  0 and -120 m they become a shelf: land at lowstands, flooded at every
+  interglacial.
+- The glaciated range rises twice as fast as the mountain belt yet its
+  peaks reach only about 2 km, because higher ground wrings more rain from
+  the wind and erodes faster. Its snowlines are therefore those of a
+  high-latitude range (1500 m, falling to 700 m), not of the Alps.
 - Sediment only accumulates where the land is not rising. The escarpment
   scenario erodes everywhere, so its rivers pass their load to the sea and
   store almost none; alluvial plains appear in the mountain-belt forelands.

@@ -174,7 +174,8 @@ fn scenarios_run_and_stay_finite() {
             model.step();
         }
         let stats = model.stats();
-        assert!(stats.max_elevation.is_finite() && stats.min_elevation >= -1.0e-6, "{scenario:?}");
+        assert!(stats.max_elevation.is_finite(), "{scenario:?}");
+        assert!(stats.min_elevation >= stats.sea_level - 1.0e-6, "{scenario:?}: land below the sea");
         assert!((model.time - 50.0 * model.params.dt).abs() < 1.0);
     }
 }
@@ -255,14 +256,19 @@ fn river_sediment_is_conserved() {
         let before = model.z.clone();
         let cover_before: Vec<f64> = (0..before.len()).map(|i| model.cover.total(i)).collect();
         model.step();
-        let lost: f64 = (0..before.len()).map(|i| before[i] - model.z[i]).sum::<f64>() * cell_area
+        // The land only: the ocean cells follow sea level, which changes.
+        let lost: f64 = (0..before.len())
+            .filter(|&i| !model.base_level[i])
+            .map(|i| before[i] - model.z[i])
+            .sum::<f64>()
+            * cell_area
             / model.params.dt;
         let exported = model.stats().sediment_export;
         assert!(lost > 0.0);
         assert!((lost / exported - 1.0).abs() < 1.0e-9, "land lost {lost}, outlets passed {exported}");
         for i in 0..before.len() {
             let rise = model.z[i] - before[i];
-            if rise > 1.0e-9 {
+            if rise > 1.0e-9 && !model.base_level[i] {
                 deposited_somewhere = true;
                 let gained = model.cover.total(i) - cover_before[i];
                 assert!((gained - rise).abs() < 1.0e-9, "cell {i} rose {rise} but gained {gained}");
@@ -344,7 +350,7 @@ fn inland_outlets_float_and_wear_down_while_the_sea_stays_put() {
         expected += (model.rebound_rate - 4.0e-6) * model.params.dt;
         model.step();
     }
-    assert_eq!(model.z[coast], 0.0);
+    assert_eq!(model.z[coast], model.stats().sea_level, "the coast follows the sea");
     assert!((model.z[inland] - expected).abs() < 1.0e-9);
     assert!((model.z[inland] - start).abs() > 1.0, "the outlet should have moved");
 }
@@ -958,4 +964,272 @@ fn a_threshold_only_ever_slows_erosion() {
         assert!(with.z.iter().all(|z| z.is_finite()), "{scenario:?}");
         assert!(loss(&with) < loss(&without), "{scenario:?}: {} vs {}", loss(&with), loss(&without));
     }
+}
+/// When the sea falls, the rivers must cut down to reach it: the coast
+/// erodes faster than the uplift until the change has worked its way
+/// inland. They never cut below the sea surface.
+#[test]
+fn a_falling_sea_makes_rivers_cut_down_to_reach_it() {
+    let mut model = block(40, 1.0, 0.0);
+    for _ in 0..1500 {
+        model.step();
+    }
+    let uplift = model.params.uplift_rate;
+    model.params.sea_level = -100.0;
+    for _ in 0..10 {
+        model.step();
+    }
+    assert_eq!(model.stats().sea_level, -100.0);
+    let n = model.grid.nx;
+    let near_coast = |i: usize| {
+        let (x, y) = (i % n, i / n);
+        let edge = x.min(y).min(n - 1 - x).min(n - 1 - y);
+        (1..=2).contains(&edge)
+    };
+    let cells: Vec<usize> = (0..model.grid.len()).filter(|&i| near_coast(i)).collect();
+    let rate = cells.iter().map(|&i| model.erosion_rate[i]).sum::<f64>() / cells.len() as f64;
+    assert!(rate > 1.5 * uplift, "the coast should be cutting down: {rate:e} vs uplift {uplift:e}");
+    for i in 0..model.grid.len() {
+        if model.ocean[i] {
+            assert_eq!(model.z[i], -100.0);
+        } else if !model.sea[i] {
+            assert!(model.z[i] >= -100.0, "cell {i} was cut below the sea: {}", model.z[i]);
+        }
+    }
+}
+
+/// When the sea rises it floods the low land it can reach. The flooded
+/// cells stop eroding, rivers end at the new shore and cut no lower than
+/// the sea surface, and every cubic metre of rock still reaches the sea.
+#[test]
+fn a_rising_sea_floods_the_coast_and_rivers_end_at_the_shore() {
+    let mut model = Scenario::Escarpment.build(72, 72, 3);
+    model.params.deposition = 1.0;
+    model.params.isostasy = 0.0;
+    model.params.inland_lowering = 0.0;
+    model.params.diffusivity = 0.0;
+    model.params.orographic = false;
+    model.params.highstand = 0.0;
+    model.params.cycle_sea_fall = 0.0;
+    for _ in 0..40 {
+        model.step();
+    }
+    let dry = model.stats().sea_fraction;
+    model.params.sea_level = 250.0;
+    model.step();
+    let wet = model.stats().sea_fraction;
+    assert!(wet > dry + 0.05, "the sea should have come in: {dry} to {wet}");
+
+    let cell_area = model.grid.dx * model.grid.dx;
+    let mut filled_somewhere = false;
+    for _ in 0..20 {
+        let before = model.z.clone();
+        let was_sea = model.sea.clone();
+        model.step();
+        let land: Vec<usize> = (0..before.len()).filter(|&i| !model.base_level[i]).collect();
+        let lost: f64 =
+            land.iter().map(|&i| before[i] - model.z[i]).sum::<f64>() * cell_area / model.params.dt;
+        let exported = model.stats().sediment_export;
+        assert!((lost / exported - 1.0).abs() < 1.0e-9, "land lost {lost}, the sea received {exported}");
+        for i in 0..before.len() {
+            if was_sea[i] && model.sea[i] && !model.base_level[i] {
+                // Flooded land does not erode; sediment can only fill it, and
+                // never above the sea surface. (Once filled to sea level a
+                // cell is land again, and rivers may build it higher.)
+                assert!(model.z[i] >= before[i], "a flooded cell was eroded");
+                assert!(model.z[i] <= 250.0 + 1.0e-9, "a flooded cell was filled above the sea");
+                let filled = model.z[i] - before[i];
+                if filled > 0.0 {
+                    filled_somewhere = true;
+                    let top = model.cover.beds(i).last().unwrap();
+                    assert_eq!(top.material, model.strat.sediment);
+                }
+            }
+            if !model.sea[i] {
+                assert!(model.z[i] >= 250.0 - 1.0e-6 || !touches_sea(&model, i));
+            }
+        }
+    }
+    assert!(filled_somewhere, "rivers should be building deltas into the flooded land");
+}
+
+fn touches_sea(model: &Model, i: usize) -> bool {
+    let n = model.grid.nx as i64;
+    let (x, y) = ((i as i64) % n, (i as i64) / n);
+    (-1..=1).any(|dy| {
+        (-1..=1).any(|dx| {
+            let (u, v) = (x + dx, y + dy);
+            u >= 0 && v >= 0 && u < n && v < model.grid.ny as i64 && model.sea[(v * n + u) as usize]
+        })
+    })
+}
+
+/// Sea level and snowline follow the highstand and the step-averaged cycle.
+#[test]
+fn sea_level_and_snowline_follow_the_climate_curve() {
+    let mut model = block(24, 1.0, 0.0);
+    let p = &mut model.params;
+    p.dt = 5_000.0;
+    p.sea_level = 10.0;
+    p.highstand = 80.0;
+    p.highstand_time = 1.0e6;
+    p.highstand_width = 0.3e6;
+    p.cycle_period = 100_000.0;
+    p.cycles_from = 0.4e6;
+    p.cycle_sea_fall = 120.0;
+    p.cycle_ela_fall = 900.0;
+    p.ela = 2500.0;
+    for _ in 0..400 {
+        let from = model.time;
+        model.step();
+        let p = &model.params;
+        let phase = terra_core::sea::glacial_phase_mean(from, p.dt, p.cycles_from, p.cycle_period);
+        let high = terra_core::sea::highstand(from + 0.5 * p.dt, 80.0, 1.0e6, 0.3e6);
+        let s = model.stats();
+        assert!((s.sea_level - (10.0 + high - 120.0 * phase)).abs() < 1.0e-9);
+        assert!((s.ela - (2500.0 - 900.0 * phase)).abs() < 1.0e-9);
+    }
+}
+
+/// Without erosion, a glacier on a uniform slope reaches down until the melt
+/// below the snowline has used up the snow above it: with mass balance
+/// rising linearly with height, the snout sits as far below the snowline as
+/// the top of the slope is above it.
+#[test]
+fn a_glacier_ends_where_melt_balances_snowfall() {
+    let grid = Grid::new(120, 5, 100.0);
+    let n = grid.len();
+    // Falling 10 m a cell to the east, from 3000 m to 1810 m.
+    let z: Vec<f64> = (0..n).map(|i| 3000.0 - 10.0 * (i % 120) as f64).collect();
+    let base: Vec<bool> = (0..n).map(|i| i % 120 == 119).collect();
+    let params = Params {
+        k_scale: 0.0,
+        diffusivity: 0.0,
+        glaciers: true,
+        ela: 2500.0,
+        balance_gradient: 0.005,
+        max_accumulation: 100.0,
+        glacial_erodibility: 0.0,
+        ..Params::default()
+    };
+    let mut model = Model::new(grid, z.clone(), base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
+    model.step();
+    for row in 0..5 {
+        let iced: Vec<usize> = (0..120).filter(|&x| model.ice[row * 120 + x] > 0.0).collect();
+        assert_eq!(iced.first(), Some(&0));
+        let snout = *iced.last().unwrap();
+        // Accumulation over cells 0..50 (above 2500 m) is 5 * sum(0..=50) =
+        // 6375 cell-metres; ablation reaches that 50 cells below the line.
+        assert!((99..=101).contains(&snout), "row {row}: snout at cell {snout}");
+        assert_eq!(iced.len(), snout + 1, "the glacier should be continuous");
+        // Flux peaks at the snowline, where accumulation gives way to melt.
+        let flux: Vec<f64> = (0..120).map(|x| model.ice_flux[row * 120 + x]).collect();
+        let peak = (0..120).max_by(|&a, &b| flux[a].total_cmp(&flux[b])).unwrap();
+        assert!((49..=51).contains(&peak), "row {row}: flux peaks at cell {peak}");
+    }
+    assert_eq!(model.z, z, "with no erodibility, the ice changes nothing");
+}
+
+/// Each glaciated cell is lowered by exactly what the sliding law gives at
+/// the end of the step: `dt * Kg f C q^0.8 S^0.6`.
+#[test]
+fn glacial_erosion_follows_the_sliding_law() {
+    let mut model = Scenario::GlaciatedRange.build(64, 64, 5);
+    // A low snowline, so the small map is sure to be glaciated.
+    model.params.ela = 1200.0;
+    // Rivers neither cut nor deposit, so only the ice changes the land.
+    model.params.k_scale = 0.0;
+    model.params.deposition = 0.0;
+    model.params.diffusivity = 0.0;
+    model.params.multiple_flow = false;
+    model.params.isostasy = 0.0;
+    // Grow some relief first, with rivers, then switch them off.
+    let mut warm_up = Scenario::GlaciatedRange.build(64, 64, 5);
+    warm_up.params.glaciers = false;
+    for _ in 0..600 {
+        warm_up.step();
+    }
+    model.z = warm_up.z.clone();
+    let before = model.z.clone();
+    let uplift: Vec<f64> = model.uplift_pattern.iter().map(|u| u * model.params.uplift_rate * model.params.dt).collect();
+    model.step();
+
+    let p = &model.params;
+    let dx = model.grid.dx;
+    let coefficient =
+        p.glacial_erodibility * p.sliding_fraction * terra_core::glacier::speed_coefficient();
+    let mut checked = 0;
+    for i in 0..model.grid.len() {
+        let r = model.flow.receiver[i] as usize;
+        if model.ice[i] <= 0.0 || r == i || model.sea[i] || model.base_level[i] {
+            continue;
+        }
+        let depth = before[i] + uplift[i] - model.z[i];
+        let slope = (model.z[i] - model.z[r]) / model.flow.dist[i];
+        let q = model.ice_flux[i] / dx;
+        let law = p.dt * coefficient * q.powf(0.8) * slope.max(0.0).powf(0.6);
+        assert!(
+            (depth - law).abs() < 1.0e-6 * law.max(1.0e-3),
+            "cell {i}: lowered {depth} m, the law gives {law} m"
+        );
+        checked += 1;
+    }
+    assert!(checked > 100, "the test should see real glaciers, got {checked} cells");
+}
+
+/// Rock carved by ice is carried off by the rivers: with glaciers, rivers
+/// and sediment all at work, what the land loses still all reaches the sea.
+#[test]
+fn ice_and_river_erosion_together_conserve_rock() {
+    let mut model = Scenario::GlaciatedRange.build(64, 64, 8);
+    model.params.ela = 1200.0;
+    model.params.isostasy = 0.0;
+    model.params.diffusivity = 0.0;
+    model.params.uplift_rate = 0.0;
+    model.params.cycle_sea_fall = 0.0;
+    let mut warm_up = Scenario::GlaciatedRange.build(64, 64, 8);
+    warm_up.params.glaciers = false;
+    for _ in 0..600 {
+        warm_up.step();
+    }
+    model.z = warm_up.z.clone();
+    let cell_area = model.grid.dx * model.grid.dx;
+    let mut iced = false;
+    for _ in 0..30 {
+        let before = model.z.clone();
+        model.step();
+        iced |= model.stats().ice_fraction > 0.01;
+        let land: Vec<usize> = (0..before.len()).filter(|&i| !model.base_level[i]).collect();
+        let lost: f64 =
+            land.iter().map(|&i| before[i] - model.z[i]).sum::<f64>() * cell_area / model.params.dt;
+        let exported = model.stats().sediment_export;
+        assert!((lost / exported - 1.0).abs() < 1.0e-9, "land lost {lost}, the sea received {exported}");
+    }
+    assert!(iced, "the test should see glaciers");
+}
+/// The glacial buzzsaw (Brozovic et al. 1997; Egholm et al. 2009): ice
+/// grinds a rising range down toward the snowline, so with glaciers far
+/// less land stands above it, and the highest ground is lower.
+#[test]
+fn glaciers_cap_a_rising_range_near_the_snowline() {
+    let run = |glaciers: bool| {
+        let mut model = Scenario::GlaciatedRange.build(96, 96, 1);
+        model.params.glaciers = glaciers;
+        let mut most_ice: f64 = 0.0;
+        for _ in 0..1000 {
+            model.step();
+            most_ice = most_ice.max(model.stats().ice_fraction);
+        }
+        let mut z = model.z.clone();
+        z.sort_by(f64::total_cmp);
+        let ela = model.params.ela;
+        let above = model.z.iter().filter(|&&h| h > ela).count();
+        (z[z.len() * 99 / 100], above, most_ice)
+    };
+    let (high_bare, above_bare, _) = run(false);
+    let (high_iced, above_iced, ice) = run(true);
+    assert!(ice > 0.1, "glacial maxima should cover a good part of the map: {ice}");
+    assert!(above_bare > 50, "the bare range should rise above the snowline: {above_bare} cells");
+    assert!(above_iced * 4 < above_bare, "{above_iced} cells above the snowline with ice, {above_bare} without");
+    assert!(high_iced < 0.9 * high_bare, "99th percentile {high_iced} m with ice, {high_bare} m without");
 }

@@ -151,6 +151,7 @@ struct Cells {
     ny: u32,
     dx_km: f32,
     elevation: (f32, f32),
+    sea_level: f32,
     layer_colors: [[f32; 4]; MAX_LAYERS],
 }
 
@@ -296,6 +297,7 @@ impl Terrain {
                 ny,
                 dx_km: 1.0,
                 elevation: (0.0, 1.0),
+                sea_level: 0.0,
                 layer_colors: [[0.5, 0.5, 0.5, 1.0]; MAX_LAYERS],
             });
         }
@@ -303,6 +305,7 @@ impl Terrain {
         cells.dx_km = (snapshot.dx / 1000.0) as f32;
         cells.elevation =
             (snapshot.stats.min_elevation as f32, snapshot.stats.max_elevation as f32);
+        cells.sea_level = snapshot.sea_level as f32;
         for (slot, layer) in cells.layer_colors.iter_mut().zip(&snapshot.layers) {
             *slot = [layer.color[0], layer.color[1], layer.color[2], 1.0];
         }
@@ -408,7 +411,7 @@ impl Terrain {
                         cells.elevation.0,
                         cells.elevation.1,
                     ],
-                    light: [-0.55, 0.65, -0.5, 0.0],
+                    light: [-0.55, 0.65, -0.5, cells.sea_level],
                     layer_colors: cells.layer_colors,
                 };
                 queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));

@@ -27,11 +27,13 @@ mod coarse;
 pub mod flexure;
 pub mod flood;
 pub mod flow;
+pub mod glacier;
 pub mod lava;
 mod maths;
 pub mod model;
 pub mod noise;
 pub mod scenario;
+pub mod sea;
 pub mod strat;
 
 pub use flow::Flow;

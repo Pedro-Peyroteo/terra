@@ -37,8 +37,9 @@ fn parse_scenario(name: &str) -> Scenario {
         "escarpment" => Scenario::Escarpment,
         "lava" => Scenario::LavaPlateau,
         "belt" => Scenario::MountainBelt,
+        "ice" => Scenario::GlaciatedRange,
         "block" => Scenario::UpliftingBlock,
-        other => panic!("unknown scenario {other:?}: use escarpment, lava, belt or block"),
+        other => panic!("unknown scenario {other:?}: use escarpment, lava, belt, ice or block"),
     }
 }
 
@@ -48,6 +49,7 @@ fn default_stop(scenario: Scenario) -> f64 {
         Scenario::Escarpment => 150.0,
         Scenario::LavaPlateau => 40.0,
         Scenario::MountainBelt => 30.0,
+        Scenario::GlaciatedRange => 10.0,
         Scenario::UpliftingBlock => 20.0,
     }
 }
@@ -250,6 +252,52 @@ impl Panel {
         changed |= slider(ui, &mut p.diffusivity, 0.001..=1.0, true, "Hillslope creep (m2/yr)");
         changed |= slider(ui, &mut p.m, 0.3..=0.7, false, "Area exponent m");
         changed |= slider(ui, &mut p.n, 0.7..=2.0, false, "Slope exponent n");
+
+        egui::CollapsingHeader::new("Sea level and ice").id_salt("sea-ice").show(ui, |ui| {
+            changed |= slider(ui, &mut p.sea_level, -200.0..=300.0, false, "Sea level (m)");
+            changed |= slider(ui, &mut p.highstand, 0.0..=300.0, false, "Highstand (m)");
+            if p.highstand > 0.0 {
+                let mut peak = p.highstand_time / 1.0e6;
+                changed |= slider(ui, &mut peak, 0.0..=300.0, false, "Highstand peak (Myr)");
+                p.highstand_time = peak * 1.0e6;
+                let mut width = p.highstand_width / 1.0e6;
+                changed |= slider(ui, &mut width, 1.0..=100.0, true, "Highstand spread (Myr)");
+                p.highstand_width = width * 1.0e6;
+            }
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Ice-age cycles").small().weak());
+            changed |= slider(ui, &mut p.cycle_sea_fall, 0.0..=200.0, false, "Sea falls by (m)");
+            changed |= slider(ui, &mut p.cycle_ela_fall, 0.0..=1500.0, false, "Snowline falls by (m)");
+            let mut period = p.cycle_period / 1000.0;
+            changed |= slider(ui, &mut period, 20.0..=400.0, true, "Cycle length (kyr)");
+            p.cycle_period = period * 1000.0;
+            let mut from = p.cycles_from / 1.0e6;
+            changed |= slider(ui, &mut from, 0.0..=300.0, false, "Cycles begin (Myr)");
+            p.cycles_from = from * 1.0e6;
+            if (p.cycle_sea_fall > 0.0 || p.cycle_ela_fall > 0.0) && p.dt > 0.1 * p.cycle_period {
+                ui.label(
+                    egui::RichText::new(
+                        "The time step is too long to follow the cycles; each step sees \
+                         their average. Shorten it below a tenth of a cycle to see them.",
+                    )
+                    .small()
+                    .weak(),
+                );
+            }
+            ui.add_space(4.0);
+            changed |= ui.checkbox(&mut p.glaciers, "Glaciers").changed();
+            if p.glaciers {
+                changed |= slider(ui, &mut p.ela, 0.0..=5000.0, false, "Snowline (m)");
+                let mut gradient = p.balance_gradient * 1000.0;
+                changed |= slider(ui, &mut gradient, 1.0..=15.0, false, "Balance gradient (mm/yr per m)");
+                p.balance_gradient = gradient / 1000.0;
+                changed |= slider(ui, &mut p.max_accumulation, 0.2..=5.0, true, "Most snowfall (m/yr)");
+                changed |= slider(ui, &mut p.sliding_fraction, 0.0..=1.0, false, "Sliding fraction");
+                let mut k = p.glacial_erodibility * 1.0e4;
+                changed |= slider(ui, &mut k, 0.1..=10.0, true, "Glacial erodibility (x1e-4)");
+                p.glacial_erodibility = k / 1.0e4;
+            }
+        });
         if changed {
             sim.send(Command::Params(self.params.clone()));
         }
@@ -320,6 +368,19 @@ impl Panel {
                 s.rain_min, s.rain_max, s.rain_mean
             ));
             ui.end_row();
+            ui.label("Sea level");
+            ui.label(format!("{:+.0} m, {:.1} % of the map", s.sea_level, s.sea_fraction * 100.0));
+            ui.end_row();
+            if self.params.glaciers {
+                ui.label("Ice");
+                ui.label(format!(
+                    "{:.1} % of the map, up to {:.0} m thick; snowline {:.0} m",
+                    s.ice_fraction * 100.0,
+                    s.max_ice,
+                    s.ela
+                ));
+                ui.end_row();
+            }
             ui.label("Plate motion");
             ui.label(format!(
                 "{:+.1} to {:+.1} m/Myr",

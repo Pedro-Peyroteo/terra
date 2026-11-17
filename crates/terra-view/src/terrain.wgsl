@@ -8,7 +8,7 @@ struct Uniforms {
     grid: vec4<f32>,
     // colour mode, river strength, min elevation (m), max elevation (m)
     shading: vec4<f32>,
-    // direction toward the light (xyz)
+    // direction toward the light (xyz), sea level (w)
     light: vec4<f32>,
     layer_colors: array<vec4<f32>, 16>,
 };
@@ -16,7 +16,8 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> u: Uniforms;
 // r: elevation (m), g: layer index, b: log10 drainage area (km²), a: erosion rate (m/Myr)
 @group(0) @binding(1) var cells: texture_2d<f32>;
-// r: precipitation (m/yr), g: deposit thickness (m), b: plate motion (m/Myr)
+// r: precipitation (m/yr), g: deposit thickness (m), b: plate motion (m/Myr),
+// a: ice thickness (m), or -1 for sea
 @group(0) @binding(2) var extras: texture_2d<f32>;
 
 struct VsOut {
@@ -25,13 +26,29 @@ struct VsOut {
     @location(1) rock: vec3<f32>,
     // elevation (m), log10 drainage area, erosion rate
     @location(2) attrs: vec3<f32>,
-    // precipitation, deposit thickness, plate motion
-    @location(3) extra: vec3<f32>,
+    // precipitation, deposit thickness, plate motion, ice thickness or -1
+    @location(3) extra: vec4<f32>,
+    // depth of sea water over the bed, m
+    @location(4) water: f32,
 };
 
 fn cell(c: vec2<i32>) -> vec4<f32> {
     let hi = vec2<i32>(i32(u.grid.x) - 1, i32(u.grid.y) - 1);
     return textureLoad(cells, clamp(c, vec2<i32>(0, 0), hi), 0);
+}
+
+fn extra(c: vec2<i32>) -> vec4<f32> {
+    let hi = vec2<i32>(i32(u.grid.x) - 1, i32(u.grid.y) - 1);
+    return textureLoad(extras, clamp(c, vec2<i32>(0, 0), hi), 0);
+}
+
+// The surface drawn: the sea's surface where there is sea, else the land.
+fn surface(c: vec2<i32>) -> f32 {
+    let bed = cell(c).x;
+    if extra(c).w < -0.5 {
+        return max(bed, u.light.w);
+    }
+    return bed;
 }
 
 @vertex
@@ -45,18 +62,19 @@ fn vs(@builtin(vertex_index) index: u32) -> VsOut {
     let c = vec2<i32>(i32(quad % quads_x), i32(quad / quads_x)) + corners[index % 6u];
 
     let here = cell(c);
+    let ground = surface(c);
     let dx = u.grid.z;
     let to_world = 0.001 * u.grid.w; // metres of elevation to exaggerated km
     let world = vec3<f32>(
         (f32(c.x) - 0.5 * (u.grid.x - 1.0)) * dx,
-        here.x * to_world,
+        ground * to_world,
         (f32(c.y) - 0.5 * (u.grid.y - 1.0)) * dx,
     );
 
-    let west = cell(c + vec2<i32>(-1, 0)).x;
-    let east = cell(c + vec2<i32>(1, 0)).x;
-    let north = cell(c + vec2<i32>(0, -1)).x;
-    let south = cell(c + vec2<i32>(0, 1)).x;
+    let west = surface(c + vec2<i32>(-1, 0));
+    let east = surface(c + vec2<i32>(1, 0));
+    let north = surface(c + vec2<i32>(0, -1));
+    let south = surface(c + vec2<i32>(0, 1));
     let slope = vec2<f32>(east - west, south - north) * to_world / (2.0 * dx);
 
     var out: VsOut;
@@ -64,8 +82,8 @@ fn vs(@builtin(vertex_index) index: u32) -> VsOut {
     out.normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     out.rock = u.layer_colors[u32(here.y + 0.5)].rgb;
     out.attrs = vec3<f32>(here.x, here.z, here.w);
-    let hi = vec2<i32>(i32(u.grid.x) - 1, i32(u.grid.y) - 1);
-    out.extra = textureLoad(extras, clamp(c, vec2<i32>(0, 0), hi), 0).xyz;
+    out.extra = extra(c);
+    out.water = ground - here.x;
     return out;
 }
 
@@ -119,6 +137,17 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
     let lambert = max(dot(n, normalize(u.light.xyz)), 0.0);
     var color = base * (0.30 + 0.85 * lambert);
+
+    // Ice: white, more solid where it is thicker.
+    let ice = clamp(in.extra.w / 60.0, 0.0, 0.85);
+    color = mix(color, vec3<f32>(0.90, 0.94, 0.98) * (0.55 + 0.5 * lambert), ice);
+
+    // Sea: blue, darker where deeper.
+    if in.extra.w < -0.5 {
+        let depth = clamp(in.water / 300.0, 0.0, 1.0);
+        let sea = mix(vec3<f32>(0.16, 0.38, 0.62), vec3<f32>(0.03, 0.10, 0.30), depth);
+        color = sea * (0.75 + 0.35 * lambert);
+    }
 
     // Rivers: fade in from about 3 km² of drainage area upward.
     let river = clamp((in.attrs.y - 0.5) / 2.0, 0.0, 1.0) * u.shading.y;

@@ -4,12 +4,16 @@ use crate::climate::{Atmosphere, Orography, Rain, REFERENCE_PRECIPITATION};
 use crate::flexure::Flexure;
 use crate::flood::FloodLaw;
 use crate::flow::{Flow, Routing};
+use crate::glacier;
 use crate::lava::Volcanism;
 use crate::maths;
+use crate::sea;
 use crate::strat::{Cover, Dyke, Stratigraphy};
 use crate::{Grid, A0};
 
-/// Elevation of the sea, m. Base-level cells at or below it never move.
+/// The starting sea level, m, which the sea-level settings are measured
+/// from. Base-level cells at or below it at the start are the open ocean;
+/// those above it stand for land beyond the map.
 pub const SEA_LEVEL: f64 = 0.0;
 
 /// A bed thinner than this is treated as a veneer when reporting which
@@ -99,6 +103,35 @@ pub struct Params {
     /// how strongly terrain redistributes the rain, and is a calibration
     /// setting rather than a measured one.
     pub storm_fraction: f64,
+
+    /// Sea level relative to the starting coastline, m, apart from the
+    /// highstand and the cycles below (see [`crate::sea`]).
+    pub sea_level: f64,
+    /// A long-term highstand: how high it rises at its peak (m), the model
+    /// time of the peak (yr), and its spread (yr, one standard deviation).
+    pub highstand: f64,
+    pub highstand_time: f64,
+    pub highstand_width: f64,
+    /// Glacial cycles: their period (yr), the model time they begin (yr),
+    /// and how far sea level and the snowline fall at each glacial maximum
+    /// (m). Both are averaged over each step.
+    pub cycle_period: f64,
+    pub cycles_from: f64,
+    pub cycle_sea_fall: f64,
+    pub cycle_ela_fall: f64,
+    /// Let glaciers form above the snowline (see [`crate::glacier`]).
+    pub glaciers: bool,
+    /// Snowline (equilibrium-line altitude) between glacials, m.
+    pub ela: f64,
+    /// How fast mass balance rises with height above the snowline, metres of
+    /// ice per year per metre.
+    pub balance_gradient: f64,
+    /// Most ice a year's snow can make, m/yr.
+    pub max_accumulation: f64,
+    /// Fraction of a glacier's motion that is sliding over its bed.
+    pub sliding_fraction: f64,
+    /// Glacial erosion per metre of sliding (dimensionless).
+    pub glacial_erodibility: f64,
 }
 
 impl Default for Params {
@@ -126,6 +159,20 @@ impl Default for Params {
             wind_speed: 10.0,
             wind_from: 90.0,
             storm_fraction: 0.05,
+            sea_level: 0.0,
+            highstand: 0.0,
+            highstand_time: 0.0,
+            highstand_width: 20.0e6,
+            cycle_period: 100_000.0,
+            cycles_from: 0.0,
+            cycle_sea_fall: 0.0,
+            cycle_ela_fall: 0.0,
+            glaciers: false,
+            ela: 3000.0,
+            balance_gradient: 0.005,
+            max_accumulation: 2.0,
+            sliding_fraction: 0.5,
+            glacial_erodibility: 1.0e-4,
         }
     }
 }
@@ -158,6 +205,15 @@ pub struct Stats {
     pub lava_erupted: f64,
     /// Whether lava erupted during the last step.
     pub erupting: bool,
+    /// Sea level over the last step, relative to the starting coastline, m.
+    pub sea_level: f64,
+    /// Snowline over the last step, m.
+    pub ela: f64,
+    /// Fraction of the map under the sea, and under ice.
+    pub sea_fraction: f64,
+    pub ice_fraction: f64,
+    /// Thickest ice on the map, m.
+    pub max_ice: f64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -166,6 +222,9 @@ enum NodeKind {
     Fixed,
     /// Under standing water.
     Lake,
+    /// Under the sea: rivers end here, at the sea surface, and their
+    /// sediment settles until the water is filled to sea level.
+    Sea,
     River,
 }
 
@@ -195,18 +254,19 @@ struct RiverNode {
     rate_below: f64,
     /// Deposition coefficient times cell area over drainage area.
     gain: f64,
+    /// Rock eroded here by ice this step, m, which the rivers carry away.
+    source: f64,
 }
 
 impl RiverNode {
     /// The level that cells draining into this one are cutting down toward:
-    /// its surface, or for a lake the water surface, which a river cannot
-    /// cut below.
+    /// its surface, or for a lake or the sea the water surface, which a river
+    /// cannot cut below.
     #[inline]
     fn level(&self) -> f64 {
-        if self.kind == NodeKind::Lake {
-            self.top + self.cap
-        } else {
-            self.z
+        match self.kind {
+            NodeKind::Lake | NodeKind::Sea => self.top + self.cap,
+            _ => self.z,
         }
     }
 }
@@ -267,10 +327,31 @@ pub struct Model {
     pub air: Atmosphere,
     /// Mean thickness of lava added over the land in the last step, m.
     pub lava_added: f64,
+    /// Base-level cells that are open ocean: they sit at sea level.
+    pub ocean: Vec<bool>,
+    /// Cells under the sea in the last step.
+    pub sea: Vec<bool>,
+    /// Sea level and snowline over the last step, m.
+    pub sea_level: f64,
+    pub ela: f64,
+    /// Ice thickness at each cell in the last step, m.
+    pub ice: Vec<f64>,
+    /// Ice flux leaving each cell in the last step, m³/yr.
+    pub ice_flux: Vec<f64>,
 
     /// For each cell, the material of the dyke cutting it, or `NO_INTRUSION`.
     intrusion: Vec<u8>,
     lava_gain: Vec<f64>,
+    /// Cells whose elevation rivers and hillslopes leave alone: base level
+    /// and sea.
+    fixed: Vec<bool>,
+    /// The surface water flows over: the land, and the sea's surface.
+    surface: Vec<f64>,
+    /// Rate of sea-level change over the last step, m/yr.
+    sea_rise: f64,
+    /// Rock eroded by ice at each cell in the last step, m.
+    glacial: Vec<f64>,
+    flood_stack: Vec<u32>,
     orography: Orography,
     flexure: Flexure,
     /// The river erosion law for the current flood settings.
@@ -308,6 +389,7 @@ impl Model {
         assert_eq!(z.len(), n);
         assert_eq!(base_level.len(), n);
         assert_eq!(uplift_pattern.len(), n);
+        let ocean: Vec<bool> = (0..n).map(|i| base_level[i] && z[i] <= SEA_LEVEL).collect();
         let mut model = Self {
             grid,
             params,
@@ -331,6 +413,17 @@ impl Model {
             lava_added: 0.0,
             intrusion: vec![NO_INTRUSION; n],
             lava_gain: vec![0.0; n],
+            ocean,
+            sea: vec![false; n],
+            sea_level: SEA_LEVEL,
+            ela: f64::INFINITY,
+            ice: vec![0.0; n],
+            fixed: vec![false; n],
+            surface: vec![0.0; n],
+            sea_rise: 0.0,
+            ice_flux: vec![0.0; n],
+            glacial: vec![0.0; n],
+            flood_stack: Vec::new(),
             law: FloodLaw::none(),
             orography: Orography::new(&grid),
             flexure: Flexure::new(&grid),
@@ -343,12 +436,45 @@ impl Model {
             drops: Vec::with_capacity(2 * n),
             inflow: vec![0.0; n],
         };
+        model.update_climate(0.0, model.params.dt);
+        for i in 0..n {
+            if model.ocean[i] {
+                model.z[i] = model.sea_level;
+            }
+        }
+        model.flood();
         for dyke in model.strat.dykes.clone() {
             model.mark_dyke(&dyke);
         }
         model.update_surface();
         model.route();
         model
+    }
+
+    /// Sea level and snowline for the step starting at `from`, averaged over
+    /// the step.
+    fn update_climate(&mut self, from: f64, dt: f64) {
+        let p = &self.params;
+        let phase = sea::glacial_phase_mean(from, dt, p.cycles_from, p.cycle_period);
+        let middle = from + 0.5 * dt;
+        let high = sea::highstand(middle, p.highstand, p.highstand_time, p.highstand_width);
+        self.sea_level = p.sea_level + high - p.cycle_sea_fall * phase;
+        self.ela = p.ela - p.cycle_ela_fall * phase;
+    }
+
+    /// Let the sea in over whatever low land it can reach.
+    fn flood(&mut self) {
+        sea::flood(
+            &self.grid,
+            &self.z,
+            &self.ocean,
+            self.sea_level,
+            &mut self.sea,
+            &mut self.flood_stack,
+        );
+        for i in 0..self.z.len() {
+            self.fixed[i] = self.base_level[i] || self.sea[i];
+        }
     }
 
     /// Record which cells a dyke cuts. Whatever was deposited on those cells
@@ -412,7 +538,7 @@ impl Model {
                     &self.grid,
                     &mut self.z,
                     &mut self.lava_gain,
-                    &self.base_level,
+                    &self.fixed,
                     cy * nx + cx,
                     episode.flow_volume,
                     episode.flow_thickness,
@@ -433,7 +559,7 @@ impl Model {
             // inland outlet stands for is buried as deeply as the land
             // beside it.
             for i in 0..self.z.len() {
-                if !(self.base_level[i] && self.z[i] > SEA_LEVEL) {
+                if !(self.base_level[i] && !self.ocean[i]) {
                     continue;
                 }
                 let (cx, cy) = ((i % nx) as i32, (i / nx) as i32);
@@ -466,7 +592,7 @@ impl Model {
         self.route();
         for i in 0..self.z.len() {
             let depth = self.flow.filled[i] - self.z[i];
-            if depth > 0.0 && !self.base_level[i] {
+            if depth > 0.0 && !self.fixed[i] {
                 self.cover.deposit(i, self.strat.sediment, depth);
                 self.z[i] = self.flow.filled[i];
             }
@@ -477,6 +603,9 @@ impl Model {
 
     /// Work out the rain over the current surface, then route it.
     fn route(&mut self) {
+        for i in 0..self.z.len() {
+            self.surface[i] = if self.sea[i] { self.z[i].max(self.sea_level) } else { self.z[i] };
+        }
         let p = &self.params;
         if p.orographic {
             let rain = Rain {
@@ -487,7 +616,7 @@ impl Model {
             };
             self.orography.precipitation(
                 &self.grid,
-                &self.z,
+                &self.surface,
                 &rain,
                 &self.air,
                 &mut self.precipitation,
@@ -502,8 +631,8 @@ impl Model {
         };
         self.flow.route_weighted(
             &self.grid,
-            &self.z,
-            &self.base_level,
+            &self.surface,
+            &self.fixed,
             p.runoff / REFERENCE_PRECIPITATION,
             &self.precipitation,
             routing,
@@ -515,27 +644,37 @@ impl Model {
         let dt = self.params.dt;
         let n_cells = self.grid.len();
 
-        // Rock uplift. The rock frame rises everywhere; base-level cells stay
-        // put, which means rock passes up through them and is removed.
+        // This step's sea level and snowline.
+        let previous_sea = self.sea_level;
+        self.update_climate(self.time, dt);
+        self.sea_rise = (self.sea_level - previous_sea) / dt;
+
+        // Rock uplift. The rock frame rises everywhere; base-level cells
+        // follow the sea or the land beyond the map, and rock rising through
+        // them faster than that is removed.
         for i in 0..n_cells {
             let du = self.uplift_at(i) * dt;
             self.rock_uplift[i] += du;
             if !self.base_level[i] {
                 self.z[i] += du;
+            } else if self.ocean[i] {
+                self.z[i] = self.sea_level;
             } else {
-                self.z[i] = (self.z[i] + self.outlet_rise(i) * dt).max(SEA_LEVEL);
+                self.z[i] += self.outlet_rise(i) * dt;
             }
         }
+        self.flood();
         self.lava_added = self.erupt(dt);
         self.scratch.copy_from_slice(&self.z);
 
         self.route();
+        self.glaciers(dt);
         self.rivers(dt);
         self.before_creep.copy_from_slice(&self.z);
         diffuse(
             &self.grid,
             &mut self.z,
-            &self.base_level,
+            &self.fixed,
             self.params.diffusivity,
             dt,
             &mut self.erosion_rate, // reused as scratch; overwritten below
@@ -590,16 +729,82 @@ impl Model {
         self.time += dt;
     }
 
-    /// Rate at which a base-level cell's elevation changes, m/yr. The sea
-    /// stays put. An inland outlet stands for the continental interior beyond
-    /// the map: it floats on the same plate, so it rises with rebound, and it
-    /// wears down at the prescribed interior rate.
+    /// Rate at which a base-level cell's elevation changes, m/yr. The ocean
+    /// follows sea level. An inland outlet stands for the continental
+    /// interior beyond the map: it floats on the same plate, so it rises
+    /// with rebound, and it wears down at the prescribed interior rate.
     #[inline]
     fn outlet_rise(&self, i: usize) -> f64 {
-        if self.z[i] > SEA_LEVEL {
-            self.rebound[i] - self.params.inland_lowering
+        if self.ocean[i] {
+            self.sea_rise
         } else {
-            0.0
+            self.rebound[i] - self.params.inland_lowering
+        }
+    }
+
+    /// Glaciers for this step: balance ice flux, thickness, and erosion by
+    /// sliding (see [`crate::glacier`]). Ice that reaches the sea or the edge
+    /// of the map leaves it. Rock the ice removes is handed to the rivers as
+    /// sediment where it was eroded.
+    fn glaciers(&mut self, dt: f64) {
+        self.glacial.fill(0.0);
+        self.ice.fill(0.0);
+        self.ice_flux.fill(0.0);
+        let Params {
+            glaciers,
+            balance_gradient,
+            max_accumulation,
+            sliding_fraction,
+            glacial_erodibility,
+            ..
+        } = self.params;
+        if !glaciers {
+            return;
+        }
+        let dx = self.grid.dx;
+        let cell_area = dx * dx;
+        let count = self.flow.stack.len();
+        // Highest cells first: each adds its own mass balance to the ice
+        // arriving from above and passes what is left to its receiver.
+        for k in (0..count).rev() {
+            let i = self.flow.stack[k] as usize;
+            if self.fixed[i] {
+                self.ice_flux[i] = 0.0;
+                continue;
+            }
+            let balance =
+                glacier::mass_balance(self.z[i], self.ela, balance_gradient, max_accumulation);
+            let out = (self.ice_flux[i] + balance * cell_area).max(0.0);
+            self.ice_flux[i] = out;
+            let r = self.flow.receiver[i] as usize;
+            if r != i && out > 0.0 {
+                self.ice_flux[r] += out;
+            }
+        }
+        // Then erode from the outlets up, each cell solved implicitly
+        // against its receiver's new elevation, as for the rivers.
+        let coefficient = glacial_erodibility * sliding_fraction * glacier::speed_coefficient();
+        let no_threshold = FloodLaw::none();
+        for k in 0..count {
+            let i = self.flow.stack[k] as usize;
+            let r = self.flow.receiver[i] as usize;
+            let flux = self.ice_flux[i] / dx;
+            if flux <= 0.0 || r == i || self.fixed[i] {
+                continue;
+            }
+            let len = self.flow.dist[i];
+            let (z_old, z_r) = (self.z[i], self.z[r]);
+            let rate = coefficient * maths::pow(flux, glacier::FLUX_EXPONENT);
+            let below = [(z_r, 1.0 / maths::pow(len, glacier::SLOPE_EXPONENT))];
+            let exponent = glacier::SLOPE_EXPONENT;
+            let z_new = solve_incision(z_old, rate, dt, &below, exponent, &no_threshold, z_old);
+            self.ice[i] = glacier::thickness(flux, (z_new - z_r) / len);
+            let depth = z_old - z_new;
+            if depth > 0.0 {
+                self.z[i] = z_new;
+                self.glacial[i] = depth;
+                self.cover.erode(i, depth);
+            }
         }
     }
 
@@ -633,7 +838,6 @@ impl Model {
             self.law = FloodLaw::new(erosion_threshold, flood_variability, discharge_exponent);
         }
         let Grid { nx, dx, .. } = self.grid;
-        let cells = self.z.len();
         let cell_area = dx * dx;
         let transport = deposition > 0.0;
 
@@ -650,7 +854,7 @@ impl Model {
         self.drops.clear();
         for k in 0..count {
             let i = self.flow.stack[k] as usize;
-            let top = self.scratch[i];
+            let top = self.z[i];
             self.power[i] = k_scale * maths::pow(self.flow.area[i] / A0, m);
             let mut node = RiverNode {
                 first_drop: self.drops.len() as u32,
@@ -667,8 +871,12 @@ impl Model {
                 cap_below: 0.0,
                 rate_below: 0.0,
                 gain: 0.0,
+                source: self.glacial[i],
             };
-            if !self.flow.outlet[i] && !self.base_level[i] {
+            if self.sea[i] {
+                node.kind = NodeKind::Sea;
+                node.cap = (self.sea_level - top).max(0.0);
+            } else if !self.flow.outlet[i] && !self.base_level[i] {
                 for link in self.flow.links(i) {
                     self.drops.push(Drop {
                         to: self.position[link.to as usize],
@@ -754,7 +962,7 @@ impl Model {
                     }
                 }
                 let node = self.nodes[k];
-                let carried = node.inflow + node.top - node.z;
+                let carried = node.inflow + node.source + node.top - node.z;
                 for d in node.first_drop as usize..node.first_drop as usize + node.drops as usize {
                     let drop = self.drops[d];
                     self.nodes[drop.to as usize].inflow += carried * drop.share;
@@ -765,17 +973,16 @@ impl Model {
                 break;
             }
         }
-        for k in 0..count {
-            let i = self.flow.stack[k] as usize;
-            self.z[i] = self.nodes[k].z;
-            self.inflow[i] = self.nodes[k].inflow;
-        }
-
         // Record the outcome in the columns: net deposition becomes a bed of
         // sediment, net erosion comes off the top.
-        for i in 0..cells {
-            let lowering = self.scratch[i] - self.z[i];
-            self.sediment_flux[i] = (self.inflow[i] + lowering).max(0.0) * cell_area / dt;
+        for k in 0..count {
+            let i = self.flow.stack[k] as usize;
+            let node = self.nodes[k];
+            let lowering = node.top - node.z;
+            self.z[i] = node.z;
+            self.inflow[i] = node.inflow;
+            self.sediment_flux[i] =
+                (node.inflow + node.source + lowering).max(0.0) * cell_area / dt;
             if self.base_level[i] {
                 continue;
             }
@@ -796,9 +1003,10 @@ impl Model {
         let arriving = node.inflow.max(0.0);
         match node.kind {
             NodeKind::Fixed => None,
-            // Standing water: no incision, and arriving sediment settles
-            // until the lake is full.
-            NodeKind::Lake => Some(node.top + arriving.min(node.cap)),
+            // Standing water, a lake or the sea: no incision, and arriving
+            // sediment settles until the water is filled to its surface. A
+            // sea cell filled to sea level becomes land, so deltas build out.
+            NodeKind::Lake | NodeKind::Sea => Some(node.top + arriving.min(node.cap)),
             // Yuan et al.'s update, rearranged: deposition raises the level
             // the river starts cutting from and slows the cut.
             NodeKind::River => {
@@ -938,6 +1146,11 @@ impl Model {
         s.rebound_min = self.rebound.iter().copied().fold(f64::INFINITY, f64::min);
         s.rebound_max = self.rebound.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         s.lava_erupted = self.volcanism.as_ref().map_or(0.0, |v| v.erupted);
+        s.sea_level = self.sea_level;
+        s.ela = self.ela;
+        s.sea_fraction = self.sea.iter().filter(|&&w| w).count() as f64 / n;
+        s.ice_fraction = self.ice.iter().filter(|&&h| h > 0.0).count() as f64 / n;
+        s.max_ice = self.ice.iter().copied().fold(0.0, f64::max);
         s.erupting = self.lava_added > 0.0;
         s
     }
@@ -1041,10 +1254,11 @@ fn solve_incision(
         // An adverse slope: nothing is eroded.
         return start;
     }
-    // Newton's method from the guess. The left side is convex in `z` for the
-    // laws used here, so from above the root Newton never overshoots, and
-    // from below it overshoots once and then comes down; bisection within
-    // the bracket is only a guard against rounding.
+    // Newton's method from the guess, kept within a bracket that shrinks as
+    // it goes. The left side is monotonic in `z`, so the root is unique;
+    // when it is convex (rivers, `n >= 1`) Newton approaches from above,
+    // when concave (ice, slope exponent 0.6) from below, and bisection is
+    // only a guard against rounding.
     let (mut lo, mut hi) = (lowest, start);
     let mut z = if guess > lowest && guess <= start { guess } else { start };
     for _ in 0..60 {
