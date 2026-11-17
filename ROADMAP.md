@@ -72,14 +72,12 @@ against known solutions.
   by default: on the escarpment at 256 x 256, a 5 m/Myr threshold with
   flashy floods (k = 0.5) slows plateau erosion by about 20% and the wall's
   retreat by about 7% over 75 Myr, at 2.5 times the cost per step, and the
-  right threshold is unknown until it can be calibrated (slice 7).
+  right threshold is unknown until it can be calibrated (validation pass).
 
 ## Slices
 
 6c. **Ice and sea level.** Glacial erosion, and a sea level that changes
    over time.
-7. **Validation.** Load real elevation data and compare slope-area scaling and
-   elevation distributions, to calibrate rock resistance instead of guessing.
 
 ## Later passes
 
@@ -95,12 +93,30 @@ Agreed to come after the numbered slices.
   - Rock that varies from place to place, and a hillslope length (both
     described in the backlog below), which set valley spacing.
   - Offshore deposition, and different densities for rock, lava and sediment.
+- **Validation pass.** Load real elevation data (the Drakensberg first) and
+  compare measurable statistics: slope against drainage area, the spread of
+  elevations, relief, escarpment shape. Use them, and published erosion
+  rates, to calibrate the settings that are currently plausible guesses:
+  rock resistances, the erosion threshold and flood variability, and the
+  rain model's storm time. Needs data downloaded, which will be asked about
+  first.
 - **Feature pass: customisable starting conditions.** Choose the starting
   surface, rock layers, map edges, fissures and timings in the viewer rather
-  than only picking a built-in scenario.
+  than only picking a built-in scenario. Also choose the map's size and its
+  resolution separately: today a scenario fixes the cell size, so the grid
+  setting changes how much land is simulated rather than how finely. Making
+  it change resolution needs a check that results hold up as cells shrink,
+  because several things are tied to the cell (rivers begin in every cell,
+  lava flows are about three cells wide, a wall narrower than a cell cannot
+  be resolved).
 - **Display pass.** Dykes that stand out from the basalt they cut; a view of
   thin surface deposits (currently hidden below 5 m); the terrain polishing
   described in the backlog.
+- **Docs pass.** A short handbook for using the tool: running it, what each
+  scenario shows, what every control means physically and its sensible
+  range, how to read each colour view, and the pitfalls (grid size, battery
+  speed, settings that are calibration guesses). Plus a README, and code
+  documentation for adding a process or a scenario.
 
 ## Backlog
 
@@ -120,6 +136,8 @@ Agreed to come after the numbered slices.
 - Faults and lateral tectonic motion, and a sea that floods land lowered
   below sea level: together these would let the lava plateau rift and
   become the escarpment scenario's starting point.
+- Speed: spread the per-cell work over the CPU's cores, which larger maps
+  (1024 x 1024 and up) will need.
 - Painting uplift and rock with the mouse.
 - Recording time-lapses; saving and loading runs.
 
