@@ -1,5 +1,6 @@
 //! Checks of the numerics against results that are known in closed form.
 
+use terra_core::flood::FloodLaw;
 use terra_core::flow::{Flow, Routing};
 use terra_core::model::diffuse;
 use terra_core::{noise, Dyke, Grid, Material, Model, Params, Scenario, Stratigraphy, A0};
@@ -869,4 +870,92 @@ fn the_escarpment_takes_the_rain_and_shadows_the_plateau() {
     model.params.orographic = false;
     model.step();
     assert!(model.precipitation.iter().all(|&p| p == model.params.precipitation));
+}
+/// With a threshold, steady state still means erosion equals uplift, but
+/// now through the flood law: each channel steepens until the long-term
+/// average of its flood-by-flood cutting, `E(K (A/A0)^m S)`, matches the
+/// uplift. The landscape stands higher than it would without a threshold.
+#[test]
+fn steady_state_with_a_threshold_obeys_the_flood_law() {
+    let (threshold, variability) = (2.0e-4, 0.7);
+    let mut model = block(40, 1.0, 0.0);
+    model.params.erosion_threshold = threshold;
+    model.params.flood_variability = variability;
+    let mut plain = block(40, 1.0, 0.0);
+    for _ in 0..3000 {
+        model.step();
+        plain.step();
+    }
+    let law = FloodLaw::new(threshold, variability, 1.0);
+    let Params { m, uplift_rate, .. } = model.params;
+    let k = model.strat.materials[0].erodibility;
+    let mut checked = 0;
+    for i in 0..model.grid.len() {
+        let r = model.flow.receiver[i] as usize;
+        if r == i {
+            continue;
+        }
+        let rate = model.erosion_rate[i];
+        assert!(
+            (rate / uplift_rate - 1.0).abs() < 1.0e-3,
+            "cell {i}: erosion {rate:e} has not converged to uplift {uplift_rate:e}"
+        );
+        let slope = (model.z[i] - model.z[r]) / model.flow.dist[i];
+        let without_threshold = k * (model.flow.area[i] / A0).powf(m) * slope;
+        let (with_floods, _) = law.rate(without_threshold);
+        assert!(
+            (with_floods / uplift_rate - 1.0).abs() < 2.0e-3,
+            "cell {i}: flood law gives {with_floods:e}, uplift is {uplift_rate:e}"
+        );
+        // To erode at the uplift rate despite the threshold, the channel
+        // must be steeper than it would be without one.
+        assert!(without_threshold > 1.5 * uplift_rate);
+        checked += 1;
+    }
+    assert!(checked > 1400);
+    let mean = |m: &Model| m.z.iter().sum::<f64>() / m.z.len() as f64;
+    assert!(mean(&model) > 1.5 * mean(&plain), "{} vs {}", mean(&model), mean(&plain));
+}
+
+/// How flashy the floods are only matters when there is a threshold to
+/// exceed; without one, the mean flow does all the work.
+#[test]
+fn flood_variability_matters_only_with_a_threshold() {
+    let run = |threshold: f64, variability: f64| {
+        let mut model = block(32, 1.0, 0.0);
+        model.params.erosion_threshold = threshold;
+        model.params.flood_variability = variability;
+        for _ in 0..200 {
+            model.step();
+        }
+        model.z
+    };
+    assert_eq!(run(0.0, 0.3), run(0.0, 4.0));
+    let (flashy, steady) = (run(2.0e-4, 0.3), run(2.0e-4, 4.0));
+    let mean = |z: &[f64]| z.iter().sum::<f64>() / z.len() as f64;
+    // Flashy rivers' great floods exceed the threshold more often, so they
+    // cut more and the land stands lower.
+    assert!(mean(&flashy) < 0.9 * mean(&steady), "{} vs {}", mean(&flashy), mean(&steady));
+}
+
+/// The threshold applies through every part of the solver: with split flow,
+/// a non-linear slope law, layered rock and sediment, the model still runs,
+/// stays finite, and never erodes faster than it would without a threshold.
+#[test]
+fn a_threshold_only_ever_slows_erosion() {
+    for scenario in [Scenario::Escarpment, Scenario::MountainBelt] {
+        let mut with = scenario.build(64, 64, 6);
+        with.params.erosion_threshold = 2.0e-5;
+        with.params.flood_variability = 0.5;
+        with.params.n = 1.3;
+        let mut without = scenario.build(64, 64, 6);
+        without.params.n = 1.3;
+        for _ in 0..30 {
+            with.step();
+            without.step();
+        }
+        let loss = |m: &Model| m.erosion_rate.iter().sum::<f64>();
+        assert!(with.z.iter().all(|z| z.is_finite()), "{scenario:?}");
+        assert!(loss(&with) < loss(&without), "{scenario:?}: {} vs {}", loss(&with), loss(&without));
+    }
 }

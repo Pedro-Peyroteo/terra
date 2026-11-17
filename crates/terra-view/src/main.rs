@@ -217,6 +217,13 @@ impl Panel {
         if self.volcanic {
             changed |= slider(ui, &mut p.eruption_scale, 0.0..=3.0, false, "Eruption rate x");
         }
+        let mut threshold = p.erosion_threshold * 1.0e6;
+        changed |= slider(ui, &mut threshold, 0.0..=100.0, false, "Erosion threshold (m/Myr)");
+        p.erosion_threshold = threshold / 1.0e6;
+        if p.erosion_threshold > 0.0 {
+            changed |= slider(ui, &mut p.flood_variability, 0.2..=5.0, true, "Flood steadiness k");
+            changed |= slider(ui, &mut p.discharge_exponent, 0.5..=1.5, false, "Flood exponent");
+        }
         changed |= slider(ui, &mut p.precipitation, 0.1..=3.0, false, "Rainfall (m/yr)");
         changed |= ui.checkbox(&mut p.orographic, "Mountains shape the rain").changed();
         if p.orographic {

@@ -61,11 +61,23 @@ against known solutions.
   solver now settles each cell in both sweep directions, which it needed
   where nearly all sediment settles (very dry ground).
 
+- **Slice 6b: floods and an erosion threshold.** Rivers only cut their bed
+  when the flow exceeds a threshold, and flow varies from day to day, so the
+  long-term rate depends on how often and how far floods exceed it
+  (stochastic-threshold model, Tucker & Bras 2000; Lague et al. 2005). The
+  model uses the closed-form average over an inverse-gamma flood
+  distribution, checked against direct numerical averaging over daily
+  floods, and at steady state each channel's flood-averaged cutting matches
+  the uplift. With no threshold the law reduces exactly to the old one. Off
+  by default: on the escarpment at 256 x 256, a 5 m/Myr threshold with
+  flashy floods (k = 0.5) slows plateau erosion by about 20% and the wall's
+  retreat by about 7% over 75 Myr, at 2.5 times the cost per step, and the
+  right threshold is unknown until it can be calibrated (slice 7).
+
 ## Slices
 
-6b. **Storms, ice and sea level.** The rest of the climate work: storm
-   statistics with an erosion threshold (rivers only cut above a flow
-   threshold, so rare floods matter); glaciers; sea-level change.
+6c. **Ice and sea level.** Glacial erosion, and a sea level that changes
+   over time.
 7. **Validation.** Load real elevation data and compare slope-area scaling and
    elevation distributions, to calibrate rock resistance instead of guessing.
 
@@ -168,8 +180,23 @@ Agreed to come after the numbered slices.
   nothing in the model sets a valley spacing wider than one cell, and the
   rock is perfectly uniform. Candidate fixes are in the backlog (rock
   heterogeneity, a hillslope length).
+- Floods: the threshold `Psi` and the flood variability `k` are settings,
+  not measurements, and one flood climate applies to the whole map. Real
+  floods are flashier where it is drier, which the model does not link to
+  the rain shadow. The threshold applies to river cutting only; deposition
+  follows the mean flow.
+- Grid size is not resolution. The scenarios fix the cell size, so a
+  smaller grid is a smaller piece of land. On the escarpment at 128 x 128
+  (51 km), the wall soon makes up most of the map, the isostatic response
+  (which treats the land beyond the map as like the map) becomes large, and
+  the remaining plateau is lifted to about 6 km by 150 Myr. Use 256 x 256
+  or larger for that scenario.
 - The mountain-belt scenario has had less scrutiny than the escarpment one.
-- Speed: with river sediment and shared flow on, a step takes about 40 ms at
-  256 x 256 (25 ms with single-direction flow), in 5 to 6 solver sweeps;
-  about 60 ms while lava is erupting.
-  Before slice 1 a step at 512 x 512 took 42 ms. Not parallelised.
+- Speed: with river sediment and shared flow on, a step takes about 50 ms at
+  256 x 256 on mains power (about twice that on battery), in 3 to 6 solver
+  sweeps; more while lava is erupting. An erosion threshold makes a step
+  about 2.5 times slower, because the river law has to be solved by
+  Newton's method instead of in closed form. Not parallelised.
+- The GNU toolchain on Windows links a C maths library whose `ln`, `exp`
+  and `pow` are about ten times slower than usual; the hot paths use the
+  pure-Rust `libm` crate instead.

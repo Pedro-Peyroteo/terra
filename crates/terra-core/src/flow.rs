@@ -288,17 +288,7 @@ impl Flow {
             let mut total = 0.0;
             for k in 0..count {
                 let relative = lower[k].2 / top.2;
-                // The general power function is slow enough to dominate
-                // routing; the common exponents avoid it.
-                let powered = if exponent == 1.0 {
-                    relative
-                } else if exponent == 1.5 {
-                    relative * relative.sqrt()
-                } else if exponent == 2.0 {
-                    relative * relative
-                } else {
-                    relative.powf(exponent)
-                };
+                let powered = crate::maths::pow(relative, exponent);
                 share[k] = powered * lower[k].3;
                 total += share[k];
             }

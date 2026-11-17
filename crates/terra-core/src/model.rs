@@ -2,8 +2,10 @@
 
 use crate::climate::{Atmosphere, Orography, Rain, REFERENCE_PRECIPITATION};
 use crate::flexure::Flexure;
+use crate::flood::FloodLaw;
 use crate::flow::{Flow, Routing};
 use crate::lava::Volcanism;
+use crate::maths;
 use crate::strat::{Cover, Dyke, Stratigraphy};
 use crate::{Grid, A0};
 
@@ -73,6 +75,16 @@ pub struct Params {
     /// Multiplier on the eruption rate of the scenario's volcanic episode;
     /// 0 keeps the volcanoes quiet.
     pub eruption_scale: f64,
+    /// Threshold a river must exceed to cut its bed, as an erosion rate in
+    /// m/yr (see [`crate::flood`]). 0 means every flow cuts.
+    pub erosion_threshold: f64,
+    /// Shape `k` of the distribution of daily river flow: below 1 is flashy,
+    /// with rare great floods; several is steady. Only matters with a
+    /// threshold.
+    pub flood_variability: f64,
+    /// How much harder a flood cuts than its share of the flow: the exponent
+    /// on daily flow in the cutting rate.
+    pub discharge_exponent: f64,
     /// Rain that falls regardless of terrain, m/yr. Rock erodibilities are
     /// calibrated for 1 m/yr.
     pub precipitation: f64,
@@ -106,6 +118,9 @@ impl Default for Params {
             multiple_flow: false,
             flow_exponent: 1.0,
             eruption_scale: 1.0,
+            erosion_threshold: 0.0,
+            flood_variability: 1.0,
+            discharge_exponent: 1.0,
             precipitation: REFERENCE_PRECIPITATION,
             orographic: false,
             wind_speed: 10.0,
@@ -258,6 +273,8 @@ pub struct Model {
     lava_gain: Vec<f64>,
     orography: Orography,
     flexure: Flexure,
+    /// The river erosion law for the current flood settings.
+    law: FloodLaw,
     /// Rate at which rock was removed from each cell in the last step, m/yr.
     unloading: Vec<f64>,
     /// Surface after uplift, before this step's erosion.
@@ -314,6 +331,7 @@ impl Model {
             lava_added: 0.0,
             intrusion: vec![NO_INTRUSION; n],
             lava_gain: vec![0.0; n],
+            law: FloodLaw::none(),
             orography: Orography::new(&grid),
             flexure: Flexure::new(&grid),
             unloading: vec![0.0; n],
@@ -610,6 +628,10 @@ impl Model {
     /// sediment leaves the model as soon as it is eroded.
     fn rivers(&mut self, dt: f64) {
         let Params { m, n, k_scale, deposition, .. } = self.params;
+        let Params { erosion_threshold, flood_variability, discharge_exponent, .. } = self.params;
+        if !self.law.matches(erosion_threshold, flood_variability, discharge_exponent) {
+            self.law = FloodLaw::new(erosion_threshold, flood_variability, discharge_exponent);
+        }
         let Grid { nx, dx, .. } = self.grid;
         let cells = self.z.len();
         let cell_area = dx * dx;
@@ -629,7 +651,7 @@ impl Model {
         for k in 0..count {
             let i = self.flow.stack[k] as usize;
             let top = self.scratch[i];
-            self.power[i] = k_scale * (self.flow.area[i] / A0).powf(m);
+            self.power[i] = k_scale * maths::pow(self.flow.area[i] / A0, m);
             let mut node = RiverNode {
                 first_drop: self.drops.len() as u32,
                 drops: 0,
@@ -791,15 +813,25 @@ impl Model {
                 let start = node.top + node.gain * arriving / (1.0 + node.gain);
                 let time = dt / (1.0 + node.gain);
                 let base = node.top - node.cap;
-                let first = time_to_cut(start, base, node.rate, below, n);
+                let law = &self.law;
+                let first = time_to_cut(start, base, node.rate, below, n, law, time);
+                // The last estimate for this cell is a good first guess.
+                let guess = node.z;
                 Some(if first >= time {
                     // The top unit outlasts the step.
-                    solve_incision(start, node.rate * time, below, n)
-                } else if time_to_cut(base, base - node.cap_below, node.rate_below, below, n)
-                    >= time - first
+                    solve_incision(start, node.rate, time, below, n, law, guess)
+                } else if time_to_cut(
+                    base,
+                    base - node.cap_below,
+                    node.rate_below,
+                    below,
+                    n,
+                    law,
+                    time - first,
+                ) >= time - first
                 {
                     // So does the one beneath it.
-                    solve_incision(base, node.rate_below * (time - first), below, n)
+                    solve_incision(base, node.rate_below, time - first, below, n, law, guess)
                 } else {
                     let i = self.flow.stack[k] as usize;
                     self.cut_column(i, node.top, start, below, time)
@@ -839,9 +871,9 @@ impl Model {
             };
             let rate = self.strat.materials[material as usize].erodibility * power;
             let bed_base = bed_top - thickness;
-            let needed = time_to_cut(z, bed_base, rate, below, n);
+            let needed = time_to_cut(z, bed_base, rate, below, n, &self.law, time_left);
             if needed >= time_left || pass + 1 == MAX_BED_PASSES {
-                return solve_incision(z, rate * time_left, below, n);
+                return solve_incision(z, rate, time_left, below, n, &self.law, z);
             }
             time_left -= needed;
             z = bed_base;
@@ -917,7 +949,7 @@ fn slope_power(x: f64, n: f64) -> f64 {
     if n == 1.0 {
         x
     } else {
-        x.powf(n)
+        maths::pow(x, n)
     }
 }
 
@@ -933,11 +965,28 @@ fn pull(z: f64, below: &[(f64, f64)], n: f64) -> f64 {
 /// is the update of `solve_incision` solved for time instead of elevation, so
 /// cutting to a bed's base and then carrying on beneath it is consistent with
 /// cutting in one go. Infinite if the cell cannot get there.
+///
+/// Only an upper bound on the erosion rate is needed to rule out cutting
+/// through within `limit` years, and a threshold only ever slows cutting, so
+/// the flood law is evaluated only when the bound without it falls short.
+/// The result is exact whenever it is below `limit`.
 #[inline]
-fn time_to_cut(from: f64, base: f64, rate: f64, below: &[(f64, f64)], n: f64) -> f64 {
-    let rate = rate * pull(base, below, n);
-    if rate > 0.0 {
-        (from - base) / rate
+fn time_to_cut(
+    from: f64,
+    base: f64,
+    rate: f64,
+    below: &[(f64, f64)],
+    n: f64,
+    law: &FloodLaw,
+    limit: f64,
+) -> f64 {
+    let unchecked = rate * pull(base, below, n);
+    if unchecked <= 0.0 || (from - base) >= unchecked * limit {
+        return f64::INFINITY;
+    }
+    let (erosion, _) = law.rate(unchecked);
+    if erosion > 0.0 {
+        (from - base) / erosion
     } else {
         f64::INFINITY
     }
@@ -946,17 +995,28 @@ fn time_to_cut(from: f64, base: f64, rate: f64, below: &[(f64, f64)], n: f64) ->
 /// Solve the implicit river update
 ///
 /// ```text
-/// z + rate_time * sum_j pull_j * max(z - z_j, 0)^n = start
+/// z + time * E(rate * sum_j pull_j * max(z - z_j, 0)^n) = start
 /// ```
 ///
 /// for the new elevation `z`, given the new elevations `z_j` of the cells
-/// below. The left side rises steadily with `z`, so the root is unique and
-/// lies between the lowest neighbour and `start`.
-fn solve_incision(start: f64, rate_time: f64, below: &[(f64, f64)], n: f64) -> f64 {
+/// below. `E` is the flood law: the identity when there is no threshold. The
+/// left side rises steadily with `z`, so the root is unique and lies between
+/// the lowest neighbour and `start`. `guess` is where Newton's method starts
+/// when the closed form does not apply.
+fn solve_incision(
+    start: f64,
+    rate: f64,
+    time: f64,
+    below: &[(f64, f64)],
+    n: f64,
+    law: &FloodLaw,
+    guess: f64,
+) -> f64 {
+    let rate_time = rate * time;
     if rate_time <= 0.0 {
         return start;
     }
-    if n == 1.0 {
+    if n == 1.0 && law.is_none() {
         // Piecewise linear. Take the neighbours from the lowest up; each one
         // that is still below the current answer joins in and pulls the
         // answer down toward it, never past it.
@@ -981,11 +1041,18 @@ fn solve_incision(start: f64, rate_time: f64, below: &[(f64, f64)], n: f64) -> f
         // An adverse slope: nothing is eroded.
         return start;
     }
-    // Newton's method, falling back to bisection whenever a step would leave
-    // the bracket.
-    let (mut lo, mut hi, mut z) = (lowest, start, start);
-    for _ in 0..80 {
-        let f = z - start + rate_time * pull(z, below, n);
+    // Newton's method from the guess. The left side is convex in `z` for the
+    // laws used here, so from above the root Newton never overshoots, and
+    // from below it overshoots once and then comes down; bisection within
+    // the bracket is only a guard against rounding.
+    let (mut lo, mut hi) = (lowest, start);
+    let mut z = if guess > lowest && guess <= start { guess } else { start };
+    for _ in 0..60 {
+        let (erosion, steepness) = law.rate(rate * pull(z, below, n));
+        if z == start && erosion <= 0.0 {
+            return start;
+        }
+        let f = z - start + time * erosion;
         if f > 0.0 {
             hi = z;
         } else {
@@ -994,17 +1061,22 @@ fn solve_incision(start: f64, rate_time: f64, below: &[(f64, f64)], n: f64) -> f
         let slope: f64 = below
             .iter()
             .filter(|b| b.0 < z)
-            .map(|&(z_j, pull)| pull * n * (z - z_j).powf(n - 1.0))
+            .map(|&(z_j, pull)| if n == 1.0 { pull } else { pull * n * maths::pow(z - z_j, n - 1.0) })
             .sum();
-        let mut next = z - f / (1.0 + rate_time * slope);
+        let step = f / (1.0 + time * steepness * rate * slope);
+        if step.abs() < 1.0e-10 {
+            // Converged. A step this small may not even change `z` in
+            // floating point, which is why it is tested before the bracket.
+            return (z - step).clamp(lo, hi);
+        }
+        let mut next = z - step;
         if !(next > lo && next < hi) {
             next = 0.5 * (lo + hi);
         }
-        let done = (next - z).abs() < 1.0e-10;
-        z = next;
-        if done {
-            break;
+        if hi - lo < 1.0e-10 {
+            return next;
         }
+        z = next;
     }
     z
 }
