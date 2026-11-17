@@ -98,34 +98,50 @@ All numbered slices are done; what remains is in the later passes below.
 
 Agreed to come after the numbered slices.
 
-- **Accuracy pass.** Things the model gets wrong or leaves out that change
-  its results:
-  - Rifting: faults, and the slow sinking of a rifted margin as it cools, so
-    the lava plateau can break up and become the escarpment's starting point
-    instead of the two being separate scenarios. The sea already floods low
-    land (slice 6c); what is missing is land that sinks below it. Without
-    it, the escarpment's coast rises with isostatic rebound faster than its
-    highstand rises, and the highstand never floods it.
-  - Lava that cools: flow reach set by cooling and effusion rate rather than
-    by a volume chosen to suit the map.
-  - Rock that varies from place to place, and a hillslope length (both
-    described in the backlog below), which set valley spacing.
-  - Offshore deposition below sea level, building shelves and slopes (today
-    sediment only fills flooded land up to sea level, as deltas), and
-    different densities for rock, lava and sediment. The weight of sea water
-    and of ice on the plate is not counted either.
-  - Glaciers: mass balance taken on the ice surface rather than the bed;
-    ice that flows by its surface slope and spreads across a valley (today
-    it follows one flow path one cell wide, so troughs are not U-shaped and
-    cannot be overdeepened below their outlet); erodibility that depends on
-    the rock; moraines; rivers that stop cutting under thick ice.
+- **Accuracy pass** (in progress). Things the model gets wrong or leaves out
+  that change its results, in the order they will be done:
+  - **A1. Hillslopes and rock texture.** Rivers begin only where enough
+    water gathers (a channel-head threshold), with hillslope processes above
+    them; slopes steeper than a threshold angle fail as landslides; rock
+    varies from place to place within each material. Together these set
+    valley spacing, remove the grain of parallel valleys, and should account
+    for much of the sharp, spiky look.
+  - **A2. Sediment offshore and loads.** Deposition below sea level,
+    building shelves and slopes (today sediment only fills flooded land up
+    to sea level, as deltas); different densities for rock, lava and
+    sediment; the weight of sea water and of ice on the plate.
+  - **A3. Rifting.** Faults, and the slow sinking of a rifted margin as it
+    cools, so the lava plateau can break up and become the escarpment's
+    starting point instead of the two being separate scenarios. The sea
+    already floods low land (slice 6c); what is missing is land that sinks
+    below it. Without it, the escarpment's coast rises with isostatic
+    rebound faster than its highstand rises, and the highstand never floods
+    it.
+  - **A4. Lava that cools.** Flow reach set by cooling and effusion rate
+    rather than by a volume chosen to suit the map.
+  - **A5. Glaciers.** Mass balance taken on the ice surface rather than the
+    bed; ice that flows by its surface slope and spreads across a valley
+    (today it follows one flow path one cell wide, so troughs are not
+    U-shaped and cannot be overdeepened below their outlet); erodibility
+    that depends on the rock; moraines; rivers that stop cutting under thick
+    ice.
 - **Validation pass.** Load real elevation data (the Drakensberg first) and
   compare measurable statistics: slope against drainage area, the spread of
   elevations, relief, escarpment shape. Use them, and published erosion
   rates, to calibrate the settings that are currently plausible guesses:
   rock resistances, the erosion threshold and flood variability, the rain
-  model's storm time, and the snowline and glacial erodibility. Needs data downloaded, which will be asked about
-  first.
+  model's storm time, and the snowline and glacial erodibility. Needs data
+  downloaded, which will be asked about first.
+- **Scenarios pass.** More starting points, each with its settings taken
+  from published values (uplift rates, rock types, climate) and cited in
+  the scenario. Candidates, some needing accuracy-pass work first:
+  - an old range wearing down after uplift stops (Appalachian-style);
+  - a layered plateau cut by a river whose base level falls (Colorado
+    Plateau-style canyons);
+  - a fast collisional range with a strong rain shadow (Himalaya-style);
+  - a rift with tilted fault blocks and basins (needs A3);
+  - a volcanic island on a sinking plate (needs A2 and A3);
+  - a glaciated fjord coast (better after A5).
 - **Feature pass: customisable starting conditions.** Choose the starting
   surface, rock layers, map edges, fissures and timings in the viewer rather
   than only picking a built-in scenario. Also choose the map's size and its
@@ -152,14 +168,6 @@ Agreed to come after the numbered slices.
   slope can get (see landslides below); rivers are assumed to start at every
   cell, so ridges are one cell wide; the default 5x vertical exaggeration; and
   flat per-vertex shading with no smoothing or atmosphere.
-- **Rock that varies from place to place.** Real rock is jointed and patchy,
-  and that is much of what steers real rivers. A spatially correlated
-  variation in erodibility within each material would break up the parallel
-  valleys on uniform slopes.
-- **A hillslope length.** Rivers are assumed to begin at every cell. A
-  threshold drainage area for channels, with hillslope processes above it,
-  would set valley spacing physically.
-- Cliff collapse and landslides above a threshold slope.
 - Faults and lateral tectonic motion, and a sea that floods land lowered
   below sea level: together these would let the lava plateau rift and
   become the escarpment scenario's starting point.
