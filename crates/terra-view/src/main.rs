@@ -332,7 +332,7 @@ impl Panel {
                 changed |= slider(ui, &mut gradient, 1.0..=15.0, false, "Balance gradient (mm/yr per m)");
                 p.balance_gradient = gradient / 1000.0;
                 changed |= slider(ui, &mut p.max_accumulation, 0.2..=5.0, true, "Most snowfall (m/yr)");
-                changed |= slider(ui, &mut p.sliding_fraction, 0.0..=1.0, false, "Sliding fraction");
+                changed |= slider(ui, &mut p.sliding_fraction, 0.0..=10.0, false, "Sliding (x deformation)");
                 let mut k = p.glacial_erodibility * 1.0e4;
                 changed |= slider(ui, &mut k, 0.1..=10.0, true, "Glacial erodibility (x1e-4)");
                 p.glacial_erodibility = k / 1.0e4;

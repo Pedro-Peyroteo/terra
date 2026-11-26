@@ -1132,15 +1132,16 @@ fn sea_level_and_snowline_follow_the_climate_curve() {
 }
 
 /// Without erosion, a glacier on a uniform slope reaches down until the melt
-/// below the snowline has used up the snow above it: with mass balance
-/// rising linearly with height, the snout sits as far below the snowline as
-/// the top of the slope is above it.
+/// below the snowline has used up the snow above it, with mass balance taken
+/// at the ice surface. Once it has settled, the ice leaving each cell of the
+/// ice grid is the balance gathered above it, and because the surface stands
+/// above the bed, the glacier reaches further than a bare slope would give.
 #[test]
 fn a_glacier_ends_where_melt_balances_snowfall() {
-    let grid = Grid::new(120, 5, 100.0);
+    let grid = Grid::new(120, 12, 100.0);
     let n = grid.len();
-    // Falling 10 m a cell to the east, from 3000 m to 1810 m.
-    let z: Vec<f64> = (0..n).map(|i| 3000.0 - 10.0 * (i % 120) as f64).collect();
+    // Falling 20 m a cell to the east, from 3000 m to 620 m.
+    let z: Vec<f64> = (0..n).map(|i| 3000.0 - 20.0 * (i % 120) as f64).collect();
     let base: Vec<bool> = (0..n).map(|i| i % 120 == 119).collect();
     let params = Params {
         k_scale: 0.0,
@@ -1153,25 +1154,49 @@ fn a_glacier_ends_where_melt_balances_snowfall() {
         ..Params::default()
     };
     let mut model = Model::new(grid, z.clone(), base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
-    model.step();
-    for row in 0..5 {
-        let iced: Vec<usize> = (0..120).filter(|&x| model.ice[row * 120 + x] > 0.0).collect();
-        assert_eq!(iced.first(), Some(&0));
-        let snout = *iced.last().unwrap();
-        // Accumulation over cells 0..50 (above 2500 m) is 5 * sum(0..=50) =
-        // 6375 cell-metres; ablation reaches that 50 cells below the line.
-        assert!((99..=101).contains(&snout), "row {row}: snout at cell {snout}");
-        assert_eq!(iced.len(), snout + 1, "the glacier should be continuous");
-        // Flux peaks at the snowline, where accumulation gives way to melt.
-        let flux: Vec<f64> = (0..120).map(|x| model.ice_flux[row * 120 + x]).collect();
-        let peak = (0..120).max_by(|&a, &b| flux[a].total_cmp(&flux[b])).unwrap();
-        assert!((49..=51).contains(&peak), "row {row}: flux peaks at cell {peak}");
+    for _ in 0..30 {
+        model.step();
     }
     assert_eq!(model.z, z, "with no erodibility, the ice changes nothing");
+    let sheet = &model.ice_grid;
+    assert_eq!(sheet.factor, 4);
+    let (cx, cy) = (sheet.grid.nx, sheet.grid.ny);
+    let area = sheet.grid.dx * sheet.grid.dx;
+    // Where a bare slope would put the snout: the first ice cell whose
+    // balance, summed from the top at the bed, is used up.
+    let mut gathered = 0.0;
+    let bare = (0..cx)
+        .find(|&x| {
+            gathered += terra_core::glacier::mass_balance(sheet.bed[x], 2500.0, 0.005, 100.0) * area;
+            gathered <= 0.0
+        })
+        .unwrap();
+    for row in 0..cy {
+        let mut gathered = 0.0;
+        let mut snout = None;
+        for x in 0..cx - 1 {
+            let c = row * cx + x;
+            let surface = sheet.bed[c] + sheet.thickness[c];
+            gathered = (gathered + terra_core::glacier::mass_balance(surface, 2500.0, 0.005, 100.0) * area).max(0.0);
+            let flux = sheet.flux[c];
+            assert!((flux - gathered).abs() <= 1.0e-3 * gathered.max(1.0), "row {row}, cell {x}: {flux} vs {gathered}");
+            if gathered == 0.0 && snout.is_none() {
+                snout = Some(x);
+            }
+        }
+        let snout = snout.expect("the glacier should end on the map");
+        assert!(snout > bare, "row {row}: snout at {snout}, a bare slope gives {bare}");
+        // The ice is continuous from the top down to the snout.
+        assert!((0..snout).all(|x| sheet.thickness[row * cx + x] > 0.0));
+        // Flux peaks where the ice surface crosses the snowline.
+        let peak = (0..cx).max_by(|&a, &b| sheet.flux[row * cx + a].total_cmp(&sheet.flux[row * cx + b])).unwrap();
+        let surface = |x: usize| sheet.bed[row * cx + x] + sheet.thickness[row * cx + x];
+        assert!(surface(peak) >= 2500.0 && surface(peak + 1) < 2500.0, "row {row}: flux peaks at {peak}");
+    }
 }
 
-/// Each glaciated cell is lowered by exactly what the sliding law gives at
-/// the end of the step: `dt * Kg f C q^0.8 S^0.6`.
+/// Each glaciated cell is lowered by exactly what the sliding law gives:
+/// `dt * Kg * texture * relative erodibility * f * 2A/(n+2) tau_b^3 H`.
 #[test]
 fn glacial_erosion_follows_the_sliding_law() {
     let mut model = Scenario::GlaciatedRange.build(64, 64, 5);
@@ -1192,24 +1217,37 @@ fn glacial_erosion_follows_the_sliding_law() {
         warm_up.step();
     }
     model.z = warm_up.z.clone();
+    for _ in 0..3 {
+        model.step();
+    }
     let before = model.z.clone();
+    let material = model.material.clone();
     let uplift: Vec<f64> = model.uplift_pattern.iter().map(|u| u * model.params.uplift_rate * model.params.dt).collect();
     model.step();
 
     let p = &model.params;
-    let dx = model.grid.dx;
-    let coefficient =
-        p.glacial_erodibility * p.sliding_fraction * terra_core::glacier::speed_coefficient();
+    let materials = &model.strat.materials;
+    let rocks: Vec<f64> = (0..materials.len())
+        .filter(|&m| m != model.strat.sediment as usize)
+        .map(|m| materials[m].erodibility.ln())
+        .collect();
+    let typical = (rocks.iter().sum::<f64>() / rocks.len() as f64).exp();
     let mut checked = 0;
     for i in 0..model.grid.len() {
-        let r = model.flow.receiver[i] as usize;
-        if model.ice[i] <= 0.0 || r == i || model.sea[i] || model.base_level[i] {
+        if model.ice[i] <= 0.0 || model.sea[i] || model.base_level[i] {
+            continue;
+        }
+        // Cells in a hollow may have their erosion held back by supercooling
+        // meltwater; that is tested with the trough.
+        if model.flow.filled[i] - (before[i] + uplift[i]) >= 0.01 {
             continue;
         }
         let depth = before[i] + uplift[i] - model.z[i];
-        let slope = (model.z[i] - model.z[r]) / model.flow.dist[i];
-        let q = model.ice_flux[i] / dx;
-        let law = p.dt * coefficient * model.texture[i] * q.powf(0.8) * slope.max(0.0).powf(0.6);
+        let thick = model.ice_grid.thickness_at(i);
+        let sliding = p.sliding_fraction * terra_core::glacier::deformation_speed(model.ice_stress[i], thick);
+        assert!((sliding - model.sliding[i]).abs() <= 1.0e-12 * sliding);
+        let relative = materials[material[i] as usize].erodibility / typical;
+        let law = p.dt * p.glacial_erodibility * model.texture[i] * relative * sliding;
         assert!(
             (depth - law).abs() < 1.0e-6 * law.max(1.0e-3),
             "cell {i}: lowered {depth} m, the law gives {law} m"
@@ -1278,6 +1316,122 @@ fn glaciers_cap_a_rising_range_near_the_snowline() {
     assert!(above_iced * 4 < above_bare, "{above_iced} cells above the snowline with ice, {above_bare} without");
     assert!(high_iced < 0.9 * high_bare, "99th percentile {high_iced} m with ice, {high_bare} m without");
 }
+/// A V-shaped valley 6.3 km wide, falling 6 m every 100 m cell, with a
+/// glacier in it: rivers, hillslopes and the plate all still, so only the
+/// ice changes the land.
+fn glaciated_valley(erodibility: f64) -> Model {
+    let (nx, ny) = (63, 96);
+    let grid = Grid::new(nx, ny, 100.0);
+    let n = grid.len();
+    let z: Vec<f64> = (0..n)
+        .map(|i| {
+            let (x, y) = ((i % nx) as f64, (i / nx) as f64);
+            2400.0 - 6.0 * y + 40.0 * (x - 31.0).abs()
+        })
+        .collect();
+    let base: Vec<bool> = (0..n).map(|i| i / nx == ny - 1).collect();
+    let params = Params {
+        k_scale: 0.0,
+        diffusivity: 0.0,
+        glaciers: true,
+        ela: 2100.0,
+        balance_gradient: 0.005,
+        max_accumulation: 2.0,
+        glacial_erodibility: erodibility,
+        dt: 1000.0,
+        ..Params::default()
+    };
+    Model::new(grid, z, base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params)
+}
+
+/// Exponent `b` of a valley's cross-profile, `height above the floor ~
+/// distance^b`, fitted over `reach` cells either side of `axis`: about 1
+/// for a V, toward 2 for a glacial trough.
+fn cross_profile_exponent(row: &[f64], axis: usize, reach: usize) -> f64 {
+    let floor = row[axis];
+    let (mut sx, mut sy, mut sxx, mut sxy, mut k) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for d in 1..=reach {
+        for x in [axis - d, axis + d] {
+            let (lx, ly) = ((d as f64).ln(), (row[x] - floor).max(1.0e-3).ln());
+            sx += lx;
+            sy += ly;
+            sxx += lx * lx;
+            sxy += lx * ly;
+            k += 1.0;
+        }
+    }
+    (k * sxy - sx * sy) / (k * sxx - sx * sx)
+}
+
+/// Under a glacier a V-shaped valley rounds out toward a U (Harbor 1992):
+/// the exponent of its cross-profile grows from 1 toward 2. The bed is cut
+/// deepest where the ice is thick and fast, upstream of the snout, so it
+/// becomes overdeepened, lying below a lip further down the glacier. And
+/// the rock the ice removes is all released at the snout.
+#[test]
+fn a_glacier_carves_a_trough_and_overdeepens_it() {
+    let mut model = glaciated_valley(1.0e-4);
+    let nx = model.grid.nx;
+    let section = 45;
+    let row = |model: &Model| (0..nx).map(|x| model.z[section * nx + x]).collect::<Vec<f64>>();
+    assert!((cross_profile_exponent(&row(&model), 31, 5) - 1.0).abs() < 1.0e-9);
+    let mut snouts = Vec::new();
+    for _ in 0..200 {
+        model.step();
+        // Rock is conserved: what the ice wore away is what it released.
+        let (worn, released) = (model.glacial.iter().sum::<f64>(), model.outwash.iter().sum::<f64>());
+        assert!((worn - released).abs() <= 1.0e-9 * worn.max(1.0), "worn {worn}, released {released}");
+        // And released only where a glacier ends: the main one's snout, or
+        // the end of a small glacier on the valley's walls.
+        for i in 0..model.grid.len() {
+            if model.outwash[i] > 0.0 {
+                let c = model.ice_grid.cell_of(i);
+                assert!(model.ice_grid.ends(c), "debris released mid-glacier at ({}, {})", i % nx, i / nx);
+            }
+        }
+        let end = (0..model.grid.len()).filter(|&i| model.ice[i] > 0.0).map(|i| i / nx).max().unwrap();
+        let main: f64 = (0..model.grid.len()).filter(|&i| (i / nx).abs_diff(end) < 8).map(|i| model.outwash[i]).sum();
+        assert!(main > 0.5 * released, "most debris should leave at the main snout: {main} of {released}");
+        snouts.push((0..model.grid.ny).rev().find(|&y| model.ice[y * nx + 31] > 0.0).unwrap());
+    }
+    assert!(model.ice[section * nx + 31] > 0.0, "the section should still be under ice");
+    let b = cross_profile_exponent(&row(&model), 31, 5);
+    assert!(b > 1.3, "the cross-profile exponent is {b}: still a V");
+    // An overdeepening: some reach of the bed under the ice lies well below
+    // a point further down the glacier, also under ice.
+    let snout = *snouts.last().unwrap();
+    let axis: Vec<f64> = (0..=snout).map(|y| model.z[y * nx + 31]).collect();
+    let deepest = (0..snout)
+        .map(|y| axis[y..].iter().cloned().fold(f64::MIN, f64::max) - axis[y])
+        .fold(0.0, f64::max);
+    assert!(deepest > 50.0, "the bed should be overdeepened: the deepest hollow is {deepest} m");
+}
+
+/// Rivers do not cut or fill beneath ice: with the ice itself not eroding,
+/// every iced cell keeps its height while rivers work the land around.
+#[test]
+fn rivers_do_not_cut_beneath_ice() {
+    let mut model = glaciated_valley(0.0);
+    model.params.k_scale = 1.0;
+    model.params.deposition = 1.0;
+    for _ in 0..5 {
+        model.step();
+    }
+    let before = model.z.clone();
+    model.step();
+    let nx = model.grid.nx;
+    let mut iced_channels = 0;
+    for i in 0..model.grid.len() {
+        if model.ice[i] > 0.0 && !model.base_level[i] {
+            assert_eq!(model.z[i], before[i], "cell ({}, {}) moved under the ice", i % nx, i / nx);
+            iced_channels += (model.flow.area[i] > 1.0e6) as usize;
+        }
+    }
+    assert!(iced_channels > 50, "the test should see rivers under the ice: {iced_channels}");
+    let worked = (0..model.grid.len()).filter(|&i| model.ice[i] <= 0.0 && model.z[i] != before[i]).count();
+    assert!(worked > 50, "rivers should still work the ice-free land: {worked} cells changed");
+}
+
 /// Mean gradient from each non-fixed cell to its lowest neighbour.
 fn steepest_descent(model: &Model, i: usize) -> f64 {
     let n = model.grid.nx as i64;

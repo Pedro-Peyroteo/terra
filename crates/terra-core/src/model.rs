@@ -38,6 +38,9 @@ const MAX_BED_PASSES: usize = 8;
 /// sweeps (metres), or after `MAX_SEDIMENT_PASSES` sweeps.
 const SEDIMENT_TOLERANCE: f64 = 1.0e-3;
 const MAX_SEDIMENT_PASSES: usize = 60;
+/// A cell lies in a hollow when the flow's filled surface stands this far
+/// above it, m.
+const HOLLOW: f64 = 0.01;
 
 /// Process parameters. All may be changed between steps.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,7 +134,11 @@ pub struct Params {
     pub balance_gradient: f64,
     /// Most ice a year's snow can make, m/yr.
     pub max_accumulation: f64,
-    /// Fraction of a glacier's motion that is sliding over its bed.
+    /// Speed at which a glacier slides over its bed, as a multiple of the
+    /// mean speed at which it deforms (see [`crate::glacier`]). Temperate
+    /// glaciers commonly slide faster than they deform, sliding making up
+    /// half to nine-tenths of their surface speed (Cuffey & Paterson 2010);
+    /// the default of 2 makes it about 60%.
     pub sliding_fraction: f64,
     /// Glacial erosion per metre of sliding (dimensionless).
     pub glacial_erodibility: f64,
@@ -200,7 +207,7 @@ impl Default for Params {
             ela: 3000.0,
             balance_gradient: 0.005,
             max_accumulation: 2.0,
-            sliding_fraction: 0.5,
+            sliding_fraction: 2.0,
             glacial_erodibility: 1.0e-4,
             channel_area: 0.0,
             critical_slope: f64::INFINITY,
@@ -295,7 +302,8 @@ struct RiverNode {
     rate_below: f64,
     /// Deposition coefficient times cell area over drainage area.
     gain: f64,
-    /// Rock eroded here by ice this step, m, which the rivers carry away.
+    /// Rock released here this step by ice (at its snouts) and by
+    /// landslides, m, which the rivers carry away.
     source: f64,
 }
 
@@ -382,8 +390,25 @@ pub struct Model {
     pub ela: f64,
     /// Ice thickness at each cell in the last step, m.
     pub ice: Vec<f64>,
-    /// Ice flux leaving each cell in the last step, m³/yr.
+    /// Ice crossing each cell in the last step, m³/yr.
     pub ice_flux: Vec<f64>,
+    /// Shear stress the ice put on its bed at each cell in the last step,
+    /// Pa, and the speed it slid at, m/yr.
+    pub ice_stress: Vec<f64>,
+    pub sliding: Vec<f64>,
+    /// Rock the ice carried to its snouts in the last step and released to
+    /// the rivers at each cell, m.
+    pub outwash: Vec<f64>,
+    /// The glaciers on their own, coarser grid (see [`glacier::IceGrid`]).
+    pub ice_grid: glacier::IceGrid,
+    /// Slope of the ice surface over each cell, and the thickness of the
+    /// ice on the coarse grid above it, m.
+    ice_slope: Vec<f64>,
+    ice_coarse: Vec<f64>,
+    /// For each cell in a hollow: the level of the hollow's lip and the
+    /// distance to it along the water's path (0 where there is no hollow).
+    lip: Vec<f64>,
+    lip_distance: Vec<f64>,
     /// Load taken off each cell in the last step, as a thickness of crust
     /// per year (negative where load was added). The plate answers this.
     pub unloading: Vec<f64>,
@@ -407,7 +432,7 @@ pub struct Model {
     /// The surface water flows over: the land, and the sea's surface.
     surface: Vec<f64>,
     /// Rock eroded by ice at each cell in the last step, m.
-    glacial: Vec<f64>,
+    pub glacial: Vec<f64>,
     /// Rock brought down by landslides at each cell in the last step, m.
     slid: Vec<f64>,
     landslides: Landslides,
@@ -505,6 +530,14 @@ impl Model {
             lava_wall: vec![false; n],
             surface: vec![0.0; n],
             ice_flux: vec![0.0; n],
+            ice_stress: vec![0.0; n],
+            sliding: vec![0.0; n],
+            outwash: vec![0.0; n],
+            ice_grid: glacier::IceGrid::new(&grid),
+            ice_slope: vec![0.0; n],
+            ice_coarse: vec![0.0; n],
+            lip: vec![0.0; n],
+            lip_distance: vec![0.0; n],
             glacial: vec![0.0; n],
             slid: vec![0.0; n],
             landslides: Landslides::new(n),
@@ -943,6 +976,19 @@ impl Model {
             &self.marine_mobility,
             r,
         );
+        // A delta builds up to sea level, not above it: what the sea floor
+        // within reach cannot hold this step is carried on past the coast
+        // (counted with what reaches the open ocean). Without this a river
+        // emptying into a small pocket of sea piles kilometres of sediment
+        // into it in a single step.
+        let mut bypassed = 0.0;
+        for i in 0..self.z.len() {
+            if self.sea[i] && !self.ocean[i] && self.z[i] > self.sea_level {
+                bypassed += self.z[i] - self.sea_level.max(self.before_creep[i]);
+                self.z[i] = self.sea_level.max(self.before_creep[i]);
+            }
+        }
+        let out = out + bypassed;
         let mut deposited = 0.0;
         for i in 0..self.z.len() {
             if !self.sea[i] || self.ocean[i] {
@@ -960,14 +1006,17 @@ impl Model {
         out
     }
 
-    /// Glaciers for this step: balance ice flux, thickness, and erosion by
-    /// sliding (see [`crate::glacier`]). Ice that reaches the sea or the edge
-    /// of the map leaves it. Rock the ice removes is handed to the rivers as
-    /// sediment where it was eroded.
+    /// Glaciers for this step (see [`crate::glacier`]): ice gathered and
+    /// moved on the coarse ice grid, spread over the model's cells, its load
+    /// on the bed shared out, and the bed worn by sliding. Rock the ice
+    /// removes is carried to the snouts and handed to the rivers there.
     fn glaciers(&mut self, dt: f64) {
         self.glacial.fill(0.0);
+        self.outwash.fill(0.0);
         self.ice.fill(0.0);
         self.ice_flux.fill(0.0);
+        self.ice_stress.fill(0.0);
+        self.sliding.fill(0.0);
         let Params {
             glaciers,
             balance_gradient,
@@ -977,54 +1026,54 @@ impl Model {
             ..
         } = self.params;
         if !glaciers {
+            self.ice_grid.clear();
             return;
         }
-        let dx = self.grid.dx;
-        let cell_area = dx * dx;
-        let count = self.flow.stack.len();
-        // Highest cells first: each adds its own mass balance to the ice
-        // arriving from above and passes what is left to its receiver.
-        for k in (0..count).rev() {
+        let sheet = &mut self.ice_grid;
+        sheet.gather(&self.z, &self.fixed, self.ela, balance_gradient, max_accumulation);
+        sheet.spread(&self.z, &mut self.ice, &mut self.ice_flux, &mut self.ice_slope, &mut self.ice_coarse);
+        sheet.stress(&self.grid, &self.ice, &self.ice_slope, &self.ice_coarse, &mut self.ice_stress);
+        // Where the bed lies in a hollow, the level of its lip and the
+        // distance to it along the water's path, from the outlets up.
+        for k in 0..self.flow.stack.len() {
             let i = self.flow.stack[k] as usize;
-            if self.fixed[i] {
-                self.ice_flux[i] = 0.0;
-                continue;
-            }
-            let balance =
-                glacier::mass_balance(self.z[i], self.ela, balance_gradient, max_accumulation);
-            let out = (self.ice_flux[i] + balance * cell_area).max(0.0);
-            self.ice_flux[i] = out;
             let r = self.flow.receiver[i] as usize;
-            if r != i && out > 0.0 {
-                self.ice_flux[r] += out;
+            if r == i || self.flow.filled[i] - self.z[i] < HOLLOW {
+                (self.lip[i], self.lip_distance[i]) = (self.z[i], 0.0);
+            } else {
+                (self.lip[i], self.lip_distance[i]) = (self.lip[r], self.lip_distance[r] + self.flow.dist[i]);
             }
         }
-        // Then erode from the outlets up, each cell solved implicitly
-        // against its receiver's new elevation, as for the rivers.
-        let coefficient = glacial_erodibility * sliding_fraction * glacier::speed_coefficient();
-        // (Each cell's own coefficient is scaled by the rock's texture.)
-        let no_threshold = FloodLaw::none();
-        for k in 0..count {
-            let i = self.flow.stack[k] as usize;
-            let r = self.flow.receiver[i] as usize;
-            let flux = self.ice_flux[i] / dx;
-            if flux <= 0.0 || r == i || self.fixed[i] {
+        // Weaker rock is worn faster, relative to the typical rock of the
+        // map (the geometric mean of the rocks' erodibilities).
+        let rocks: Vec<f64> = (0..self.strat.materials.len())
+            .filter(|&m| m != self.strat.sediment as usize)
+            .map(|m| self.strat.materials[m].erodibility.ln())
+            .collect();
+        let typical = (rocks.iter().sum::<f64>() / rocks.len().max(1) as f64).exp();
+        for i in 0..self.z.len() {
+            if self.ice[i] <= 0.0 || self.fixed[i] {
                 continue;
             }
-            let len = self.flow.dist[i];
-            let (z_old, z_r) = (self.z[i], self.z[r]);
-            let rate = coefficient * self.texture[i] * maths::pow(flux, glacier::FLUX_EXPONENT);
-            let below = [(z_r, 1.0 / maths::pow(len, glacier::SLOPE_EXPONENT))];
-            let exponent = glacier::SLOPE_EXPONENT;
-            let z_new = solve_incision(z_old, rate, dt, &below, exponent, &no_threshold, z_old);
-            self.ice[i] = glacier::thickness(flux, (z_new - z_r) / len);
-            let depth = z_old - z_new;
+            // Ice in water deeper than it can stand in floats off its bed
+            // and wears nothing: a fjord is cut only as deep as its glacier
+            // stays grounded.
+            if !glacier::grounded(self.ice[i], self.sea_level - self.z[i]) {
+                continue;
+            }
+            let sliding = sliding_fraction * glacier::deformation_speed(self.ice_stress[i], self.ice_coarse[i]);
+            self.sliding[i] = sliding;
+            let relative = self.strat.materials[self.material[i] as usize].erodibility / typical;
+            let climb = if self.lip_distance[i] > 0.0 { (self.lip[i] - self.z[i]) / self.lip_distance[i] } else { 0.0 };
+            let limit = glacier::supercooling(climb, self.ice_slope[i]);
+            let depth = dt * glacial_erodibility * self.texture[i] * relative * sliding * limit;
             if depth > 0.0 {
-                self.z[i] = z_new;
+                self.z[i] -= depth;
                 self.glacial[i] = depth;
                 self.cover.erode(i, depth);
             }
         }
+        self.ice_grid.carry(&self.glacial, &mut self.outwash);
     }
 
     /// Total rock uplift rate at a cell, m/yr: tectonic (uplift and rifting)
@@ -1102,7 +1151,7 @@ impl Model {
                 cap_below: 0.0,
                 rate_below: 0.0,
                 gain: 0.0,
-                source: self.glacial[i] + self.slid[i],
+                source: self.outwash[i] + self.slid[i],
             };
             if self.sea[i] {
                 node.kind = NodeKind::Sea;
@@ -1158,6 +1207,11 @@ impl Model {
                     // that settles stays finite.
                     let discharge = self.flow.area[i].max(MIN_RUNOFF * cell_area);
                     node.gain = if channel { deposition * cell_area / discharge } else { 0.0 };
+                    if self.ice[i] > 0.0 {
+                        // Under ice, meltwater carries sediment through but
+                        // the river neither cuts nor builds: the ice does.
+                        (node.rate, node.rate_below, node.gain) = (0.0, 0.0, 0.0);
+                    }
                 }
             }
             self.nodes.push(node);

@@ -196,6 +196,71 @@ against known solutions.
   up to five limiter passes (multigrid would help; see backlog). The other
   scenarios have little sea and are not slowed.
 
+- **Accuracy pass A5: glaciers on a smooth ice surface.**
+  - *Where the ice goes.* Ice is gathered on its own, coarser grid (cells
+    four model cells across), along the ice surface left by the last step,
+    with mass balance taken at that surface. Each cell's thickness follows
+    from Glen's law, solved from the outlets up against the new surface
+    below it, as the rivers are solved; an explicit update set the ice
+    wobbling. On the model grid the ice surface is that coarse surface
+    plus a level for each ice cell, both interpolated smoothly. The levels
+    are set so each ice cell's model cells carry its flux (the mean of h⁵
+    is H⁵, to within 1%), so ice is thickest over valley floors and thin or
+    absent on spurs.
+  - *Erosion.* Sliding grows with the cube of the basal shear stress
+    (Weertman), scaled so that over uniform ice it is f times the mean
+    speed of deformation. The default f is now 2: sliding is about 60% of
+    a temperate glacier's surface speed (Cuffey & Paterson 2010), where
+    before it was 0.5. Weaker rock wears faster, relative to the map's
+    typical rock. The basal stress is the driving stress averaged over two
+    ice thicknesses (Kamb & Echelmeyer 1986), with ice-free ground bearing
+    none, so ice narrower than it is thick bears less than its local
+    stress. Erosion follows the ice surface's slope, so beds are
+    overdeepened below their lips.
+  - *Limits to overdeepening.* Erosion tapers to nothing where meltwater
+    must climb out of a hollow more steeply than 1.5 times the ice surface
+    slope, measured along its path to the lip, because the water then
+    supercools (Alley et al. 2003). Ice that would float does not erode,
+    so fjords are cut only as deep as their glaciers stay grounded.
+  - *Debris and rivers.* Rock the ice removes is carried along the ice to
+    where each glacier ends and released there to the rivers, which build
+    outwash. Rivers neither cut nor fill beneath ice.
+
+  Changes from the reviewed plan, found while building it:
+  - *Erosion in the local thickness to the fourth power cannot make a U.*
+    It cuts a V's axis, where the ice is thickest, fastest of all, so the
+    V only sharpens. It also let a slot one cell wide deepen without limit.
+    Averaging the stress fixed both, and the trough now rounds out.
+  - *Supercooling and flotation were added*, because overdeepenings reached
+    3 km without them.
+  - *The ice surface is continuous across ice cells*, because a separate
+    level in each left steps of up to 400 m in the bed.
+
+  Fixed on the way (from A2): a river emptying into a small pocket of sea
+  piled kilometres of sediment into it in one step, with spikes up to
+  13 km in the glaciated range. A delta now builds to sea level, and what
+  the sea within reach cannot hold is carried on offshore.
+
+  Tests:
+  - model cells carrying the coarse flux;
+  - the averaged stress (smooth across a V, a slot bearing little);
+  - supercooling and flotation;
+  - the glacier's length against the mass balance gathered at its surface;
+  - the sliding law cell by cell;
+  - a V-shaped valley rounding out (cross-profile exponent from 1 to over
+    1.3 in 200 kyr) and overdeepened;
+  - debris released only where glaciers end, with rock conserved;
+  - rivers not cutting under ice;
+  - the buzzsaw.
+
+  Glaciated range at 256 x 256 after 3 Myr: with ice, land above the
+  1500 m snowline falls from 2.6% of the map to 0.4%, and the highest
+  ground from 2145 m to 1808 m; lakes cover 0.6%. Speed: 132 ms a step
+  against 73 ms without glaciers, over the 30% budget. The glacier step
+  itself takes about 47 ms even when there is almost no ice, because
+  spreading the ice interpolates over the whole map in up to 20 rounds;
+  confining that to iced cells is the next job (in progress).
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -287,7 +352,8 @@ Agreed to come after the numbered slices.
     does not depend on the grid. *Tests:* the reach formula; a long flow
     stopping at its cooling length and conserving its volume; faster
     eruptions reaching further.
-  - **A5. Glaciers on a smooth ice surface.**
+  - **A5. Glaciers on a smooth ice surface** (done; the erosion law changed
+    from this plan, and supercooling and flotation were added; see Done).
     - *Ice surface.* The ice flux is worked out on a coarser grid (a
       quarter of the resolution), along the ice surface rather than the
       bed, with mass balance taken at the ice surface of the last step.
@@ -372,6 +438,10 @@ Agreed to come after the numbered slices.
   (1024 x 1024 and up) will need. A multigrid solver for the sea floor,
   which costs half as much again as the rest of a step when the sea covers
   much of the map (A3).
+- A threshold hillslope angle that depends on the rock, so that glacial
+  troughs in strong rock keep steep walls (A5).
+- A limit on how much sediment a river can lay on one cell in one step
+  (single-cell spikes in the glaciated range; see known limitations).
 - Painting uplift and rock with the mouse.
 - Recording time-lapses; saving and loading runs.
 
@@ -456,6 +526,27 @@ Agreed to come after the numbered slices.
   peaks reach only about 2 km, because higher ground wrings more rain from
   the wind and erodes faster. Its snowlines are therefore those of a
   high-latitude range (1500 m, falling to 700 m), not of the Alps.
+- Glaciers (A5):
+  - The ice is vertically averaged (shallow-ice), so it cannot resolve the
+    cross-section of a valley, where real basal stress is least in a V's
+    apex and greatest on its lower walls (Harbor 1992). Averaging the
+    stress over two ice thicknesses gives erosion that varies smoothly
+    across the floor, so troughs round out. Landslides then hold their
+    walls at the 33° threshold angle, gentler than real trough walls in
+    strong rock (often 40 to 60°), so in the scenarios troughs are broad,
+    round-floored V's rather than steep-walled U's. A threshold angle that
+    depends on the rock would help (backlog).
+  - The coupling length (two ice thicknesses), the supercooling ratio
+    (1.5) and the sliding factor (2) are within published ranges but not
+    calibrated.
+  - Debris is released over the ice cell where a glacier ends, about a
+    kilometre across; there are no moraines.
+  - Floating ice is not modelled beyond ceasing to erode.
+- Rivers carrying very large loads (in the glaciated range, while ice is
+  wearing the range down fast) can dump a step's worth on a single cell
+  near the coast, building a spike up to a few kilometres high that is cut
+  down within a few steps. This predates A5 (before it, spikes reached
+  13 km). It needs a limit on how much a cell can take in one step.
 - Sediment only accumulates where the land is not rising. The escarpment
   scenario erodes everywhere, so its rivers pass their load to the sea and
   store almost none; alluvial plains appear in the mountain-belt forelands.
