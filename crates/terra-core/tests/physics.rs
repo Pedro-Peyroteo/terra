@@ -1,6 +1,7 @@
 //! Checks of the numerics against results that are known in closed form.
 
 use terra_core::flood::FloodLaw;
+use terra_core::rift::{self, Fault, Rift};
 use terra_core::sea;
 use terra_core::flow::{Flow, Routing};
 use terra_core::model::diffuse;
@@ -823,7 +824,9 @@ fn a_bending_plate_sinks_most_under_the_thickest_lava() {
         .filter(|&i| !model.base_level[i])
         .min_by(|&a, &b| model.cover.total(a).total_cmp(&model.cover.total(b)))
         .unwrap();
-    assert!(model.cover.total(thickest) > model.cover.total(thinnest) + 300.0);
+    // The inland edges reflect lava (the field carries on beyond them), so
+    // the pile is fairly even; it still varies by a few hundred metres.
+    assert!(model.cover.total(thickest) > model.cover.total(thinnest) + 200.0);
     let (deep, shallow) = (model.rock_uplift[thickest], model.rock_uplift[thinnest]);
     assert!(deep < 0.0 && shallow < 0.0, "the whole plate sinks: {deep} and {shallow}");
     assert!(deep < shallow - 50.0, "under thick lava {deep} m, under thin {shallow} m");
@@ -1059,8 +1062,9 @@ fn a_rising_sea_floods_the_coast_and_rivers_end_at_the_shore() {
                 // Flooded land is shaped only by the sea: diffusion fills its
                 // lows and wears its highs down, and what it lays down is
                 // sediment.
+                // (Changes below a micron are the solver's rounding.)
                 let filled = model.z[i] - before[i];
-                if filled > 0.0 {
+                if filled > 1.0e-6 {
                     if !touches_land(&model, i) {
                         filled_offshore = true;
                     }
@@ -1469,4 +1473,142 @@ fn sediment_is_counted_at_its_own_density() {
     assert!(moved > 0.1, "creep should have moved real material: {moved} m on average");
     let lightened = moved * (2700.0 - sediment) / 2700.0 / model.params.dt;
     assert!((model.rebound_rate / (0.8 * lightened) - 1.0).abs() < 1.0e-9);
+}
+
+
+/// Stretching drives subsidence on its own (air-loaded); water filling the
+/// sinking land weighs it down further. On a strengthless plate the two
+/// together should give the water-loaded subsidence of the stretching model
+/// with the model's own densities: air-loaded x rho_m / (rho_m - rho_w).
+#[test]
+fn stretching_under_water_gives_water_loaded_subsidence() {
+    let size = 20;
+    let grid = Grid::new(size, size, 2000.0);
+    let n = grid.len();
+    // Land just under the sea, open ocean all round, all of it stretched.
+    let z = vec![-10.0; n];
+    let base: Vec<bool> = (0..n)
+        .map(|i| {
+            let (x, y) = (i % size, i / size);
+            x == 0 || y == 0 || x == size - 1 || y == size - 1
+        })
+        .collect();
+    let params = Params {
+        dt: 20_000.0,
+        k_scale: 0.0,
+        diffusivity: 0.0,
+        isostasy: 2700.0 / 3300.0,
+        elastic_thickness: 0.0,
+        ..Params::default()
+    };
+    let mut model = Model::new(grid, z, base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
+    let (start, end) = (0.0, 10.0e6);
+    let beta = 2.0;
+    model.rift = Some(Rift::new(&model.grid, start, end, vec![beta; n], Vec::new()));
+    let loading = 3300.0 / (3300.0 - sea::WATER_DENSITY);
+    let centre = model.grid.idx(size / 2, size / 2);
+    while model.time < end {
+        model.step();
+    }
+    let sunk = -10.0 - model.z[centre];
+    let expected = rift::initial_subsidence(beta) * loading;
+    assert!((sunk / expected - 1.0).abs() < 0.01, "after rifting: {sunk} m vs {expected} m");
+    // One thermal time constant later.
+    let tau = rift::thermal_time();
+    while model.time < end + tau {
+        model.step();
+    }
+    let sunk = -10.0 - model.z[centre];
+    let expected = (rift::initial_subsidence(beta)
+        + (1.0 - (-1.0f64).exp()) * rift::thermal_subsidence(beta))
+        * loading;
+    assert!((sunk / expected - 1.0).abs() < 0.01, "after cooling: {sunk} m vs {expected} m");
+}
+
+/// With nothing else at work, a fault moves the land by exactly its throw
+/// times its profile: down on the hanging wall, up a fraction of that on
+/// the footwall.
+#[test]
+fn faults_offset_the_land_by_their_throw() {
+    let size = 40;
+    let grid = Grid::new(size, size, 500.0);
+    let n = grid.len();
+    let params = Params { k_scale: 0.0, diffusivity: 0.0, ..Params::default() };
+    let mut model = Model::new(grid, vec![500.0; n], vec![false; n], vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
+    let fault = Fault {
+        from: (10_100.0, 0.0),
+        to: (10_100.0, 20_000.0),
+        hanging_wall: (1.0, 0.0),
+        throw: 800.0,
+        footwall_ratio: 0.2,
+        decay: 3000.0,
+    };
+    model.rift = Some(Rift::new(&model.grid, 0.0, 2.0e6, vec![1.0; n], vec![fault]));
+    while model.time < 2.0e6 {
+        model.step();
+    }
+    let motion = model.rift.as_ref().unwrap().fault_motion().to_vec();
+    for i in 0..n {
+        assert!((model.z[i] - 500.0 - motion[i]).abs() < 1.0e-6, "cell {i}");
+    }
+    // Either side of the trace (400 m east, 100 m west of it): most of the
+    // throw down, a fifth of it up.
+    let (hanging, footwall) = (model.grid.idx(21, 20), model.grid.idx(20, 20));
+    assert!(model.z[hanging] < 500.0 - 0.85 * 800.0, "hanging wall at {}", model.z[hanging]);
+    assert!(model.z[footwall] > 500.0 + 0.18 * 800.0, "footwall at {}", model.z[footwall]);
+}
+
+/// An inland edge that sinks below sea level opens to the ocean, and the
+/// sea floods in over the land it can reach.
+#[test]
+fn a_sinking_edge_opens_to_the_sea() {
+    let size = 30;
+    let grid = Grid::new(size, size, 1000.0);
+    let n = grid.len();
+    let z: Vec<f64> = (0..n).map(|i| 200.0 + (i % size) as f64).collect();
+    let base: Vec<bool> = (0..n).map(|i| i % size == size - 1).collect();
+    let params = Params { k_scale: 0.0, diffusivity: 0.0, ..Params::default() };
+    let mut model = Model::new(grid, z, base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
+    let edge = model.grid.idx(size - 1, 10);
+    assert!(!model.ocean[edge]);
+    // Stretch the eastern third hard.
+    let beta: Vec<f64> = (0..n).map(|i| if i % size > 2 * size / 3 { 4.0 } else { 1.0 }).collect();
+    model.rift = Some(Rift::new(&model.grid, 0.0, 5.0e6, beta, Vec::new()));
+    while model.time < 5.0e6 {
+        model.step();
+    }
+    assert!(model.ocean[edge], "the edge should have opened to the ocean at {} m", model.z[edge]);
+    let flooded = (0..n).filter(|&i| model.sea[i] && !model.base_level[i]).count();
+    assert!(flooded > 100, "the sea should flood the sunken land: {flooded} cells");
+    assert!((0..n).filter(|&i| i % size < size / 2).all(|i| !model.sea[i]), "the unstretched west stays dry");
+}
+
+/// The full story: basalt buries the plain, the east rifts and opens to the
+/// sea, and the land is left to erode.
+#[test]
+fn flood_basalt_rifts_into_a_margin() {
+    let mut model = Scenario::BasaltToEscarpment.build(64, 64, 2);
+    while model.time < 30.0e6 {
+        model.step();
+    }
+    let s = model.stats();
+    assert!(model.z.iter().all(|z| z.is_finite()));
+    let east = model.grid.idx(63, 32);
+    assert!(model.ocean[east], "the east edge should be ocean after breakup");
+    assert!(s.sea_fraction > 0.05, "the sunken margin should be under the sea: {}", s.sea_fraction);
+    let basalt = model.strat.materials.iter().position(|m| m.name == "Flood basalt").unwrap() as u8;
+    let west: Vec<usize> = (0..model.grid.len()).filter(|i| i % 64 < 24).collect();
+    let capped = west.iter().filter(|&&i| model.material[i] == basalt).count();
+    assert!(capped * 2 > west.len(), "the western plateau keeps its basalt: {capped} of {}", west.len());
+    // Most of the basalt's weight is taken up by the plate sinking beneath
+    // it, but the plateau still stands above the plain it buried, while the
+    // margin has sunk below the sea.
+    let high = west.iter().map(|&i| model.z[i]).sum::<f64>() / west.len() as f64;
+    assert!(high > 800.0, "the plateau stands above the old plain: {high} m");
+    let margin: Vec<usize> = (0..model.grid.len()).filter(|i| i % 64 > 56).collect();
+    let low = margin.iter().map(|&i| model.z[i]).sum::<f64>() / margin.len() as f64;
+    assert!(low < model.sea_level - 500.0, "the outer margin lies deep under the sea: {low} m");
+    // Lava that reaches the inland edges is matched by lava from beyond.
+    let episode = model.volcanism.as_ref().unwrap();
+    assert_eq!(episode.lost, 0.0, "no lava should leave through the inland edges");
 }

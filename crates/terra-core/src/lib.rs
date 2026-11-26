@@ -33,6 +33,7 @@ pub mod lava;
 pub mod marine;
 mod maths;
 pub mod model;
+pub mod rift;
 pub mod noise;
 pub mod scenario;
 pub mod sea;

@@ -8,6 +8,7 @@ use crate::glacier;
 use crate::hillslope::{self, Landslides};
 use crate::lava::Volcanism;
 use crate::marine::Marine;
+use crate::rift::Rift;
 use crate::maths;
 use crate::sea;
 use crate::strat::{Cover, Dyke, Stratigraphy, CRUST_DENSITY};
@@ -154,6 +155,9 @@ pub struct Params {
     /// spreads over the sea floor (see [`crate::marine`]). 0 leaves it where
     /// it arrives.
     pub marine_diffusivity: f64,
+    /// Water depth over which wave-driven spreading dies away by a factor of
+    /// e, m (Kaufman et al. 1991). Infinite keeps it the same at all depths.
+    pub wave_depth: f64,
     /// Deepest the open ocean's floor may sit below sea level at the map's
     /// ocean edge, m. 0 puts the ocean edge at sea level.
     pub ocean_depth: f64,
@@ -204,6 +208,7 @@ impl Default for Params {
             texture_scale: 3000.0,
             texture_seed: 1,
             marine_diffusivity: 0.0,
+            wave_depth: f64::INFINITY,
             ocean_depth: 0.0,
         }
     }
@@ -357,6 +362,11 @@ pub struct Model {
     pub solver_passes: usize,
     /// The scenario's volcanic episode, if it has one.
     pub volcanism: Option<Volcanism>,
+    /// The scenario's rifting episode, if it has one.
+    pub rift: Option<Rift>,
+    /// Vertical velocity of the rock from rifting at each cell over the last
+    /// step, m/yr (negative is sinking).
+    pub tectonic: Vec<f64>,
     /// Long-term mean precipitation at each cell, m/yr.
     pub precipitation: Vec<f64>,
     /// The air during rain-bearing weather.
@@ -392,6 +402,8 @@ pub struct Model {
     /// Cells whose elevation rivers and hillslopes leave alone: base level
     /// and sea.
     fixed: Vec<bool>,
+    /// Inland outlets, which lava does not cross.
+    lava_wall: Vec<bool>,
     /// The surface water flows over: the land, and the sea's surface.
     surface: Vec<f64>,
     /// Rock eroded by ice at each cell in the last step, m.
@@ -401,9 +413,13 @@ pub struct Model {
     landslides: Landslides,
     /// The settings `texture` was made with.
     texture_for: (f64, f64, u64),
-    marine: Marine,
+    pub marine: Marine,
     /// Sediment reaching each sea cell from the rivers in the last step, m.
     marine_supply: Vec<f64>,
+    /// Sediment lying on each cell as the marine step begins, m.
+    marine_cover: Vec<f64>,
+    /// Share of the marine diffusivity that applies at each cell this step.
+    marine_mobility: Vec<f64>,
     /// Sediment leaving the map in the last step, m³/yr, and laid down on the
     /// sea floor, m³/yr.
     sediment_export: f64,
@@ -473,6 +489,8 @@ impl Model {
             sediment_flux: vec![0.0; n],
             solver_passes: 0,
             volcanism: None,
+            rift: None,
+            tectonic: vec![0.0; n],
             precipitation: vec![REFERENCE_PRECIPITATION; n],
             air: Atmosphere::default(),
             lava_added: 0.0,
@@ -484,6 +502,7 @@ impl Model {
             ela: f64::INFINITY,
             ice: vec![0.0; n],
             fixed: vec![false; n],
+            lava_wall: vec![false; n],
             surface: vec![0.0; n],
             ice_flux: vec![0.0; n],
             glacial: vec![0.0; n],
@@ -495,6 +514,8 @@ impl Model {
             water: vec![0.0; n],
             marine: Marine::new(n),
             marine_supply: vec![0.0; n],
+            marine_cover: vec![0.0; n],
+            marine_mobility: vec![1.0; n],
             sediment_export: 0.0,
             marine_deposited: 0.0,
             z_start: vec![0.0; n],
@@ -575,8 +596,15 @@ impl Model {
         self.ela = p.ela - p.cycle_ela_fall * phase;
     }
 
-    /// Let the sea in over whatever low land it can reach.
+    /// Let the sea in over whatever low land it can reach. An inland map edge
+    /// that has sunk below sea level opens to the ocean first.
     fn flood(&mut self) {
+        for i in 0..self.z.len() {
+            if self.base_level[i] && !self.ocean[i] && self.z[i] < self.sea_level {
+                self.ocean[i] = true;
+                self.ocean_floor[i] = self.z[i];
+            }
+        }
         sea::flood(
             &self.grid,
             &self.z,
@@ -625,6 +653,12 @@ impl Model {
         let Some(mut episode) = self.volcanism.take() else { return 0.0 };
         let Grid { nx, ny, dx } = self.grid;
         self.lava_gain.fill(0.0);
+        // The lava field carries on beyond the map, so at an inland edge as
+        // much lava flows in from beyond as flows out: the edge reflects it.
+        // Lava that reaches the sea is lost to it.
+        for i in 0..self.z.len() {
+            self.lava_wall[i] = self.base_level[i] && !self.sea[i];
+        }
         let due = episode.rate * self.params.eruption_scale * episode.overlap(self.time, dt);
         let mut added = 0.0;
         if due > 0.0 && !episode.fissures.is_empty() {
@@ -651,7 +685,8 @@ impl Model {
                     &self.grid,
                     &mut self.z,
                     &mut self.lava_gain,
-                    &self.fixed,
+                    &self.sea,
+                    &self.lava_wall,
                     cy * nx + cx,
                     episode.flow_volume,
                     episode.flow_thickness,
@@ -758,8 +793,12 @@ impl Model {
         let dt = self.params.dt;
         let n_cells = self.grid.len();
 
-        // This step's sea level and snowline.
+        // This step's sea level and snowline, and the rift's motion.
         self.update_climate(self.time, dt);
+        match &self.rift {
+            Some(rift) => rift.rates(self.time, dt, &mut self.tectonic),
+            None => self.tectonic.fill(0.0),
+        }
 
         // Each column as the step begins, so that isostasy can respond to
         // the change in its mass.
@@ -880,7 +919,7 @@ impl Model {
     /// prescribed interior rate.
     #[inline]
     fn outlet_rise(&self, i: usize) -> f64 {
-        self.rebound[i] - self.params.inland_lowering
+        self.rebound[i] + self.tectonic[i] - self.params.inland_lowering
     }
 
     /// Spread the sediment that reached the sea over the sea floor (see
@@ -889,12 +928,19 @@ impl Model {
     fn marine(&mut self, dt: f64) -> f64 {
         let r = self.params.marine_diffusivity * dt / (self.grid.dx * self.grid.dx);
         self.before_creep.copy_from_slice(&self.z);
+        let wave_depth = self.params.wave_depth;
+        for i in 0..self.z.len() {
+            self.marine_cover[i] = self.cover.total(i);
+            self.marine_mobility[i] = crate::marine::mobility(self.sea_level - self.z[i], wave_depth);
+        }
         let out = self.marine.step(
             &self.grid,
             &mut self.z,
             &self.sea,
             &self.ocean,
             &self.marine_supply,
+            &self.marine_cover,
+            &self.marine_mobility,
             r,
         );
         let mut deposited = 0.0;
@@ -981,10 +1027,11 @@ impl Model {
         }
     }
 
-    /// Total rock uplift rate at a cell, m/yr: tectonic plus isostatic.
+    /// Total rock uplift rate at a cell, m/yr: tectonic (uplift and rifting)
+    /// plus isostatic.
     #[inline]
     fn uplift_at(&self, i: usize) -> f64 {
-        self.uplift_pattern[i] * self.params.uplift_rate + self.rebound[i]
+        self.uplift_pattern[i] * self.params.uplift_rate + self.tectonic[i] + self.rebound[i]
     }
 
     /// River erosion and deposition (Davy & Lague 2009, in the implicit form

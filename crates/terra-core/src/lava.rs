@@ -96,7 +96,8 @@ impl LavaFlows {
     ///
     /// `surface` is raised in place and the thickness gained by each cell is
     /// added to `gained`. Lava that reaches an `outlet` cell leaves the map;
-    /// the volume lost that way is returned.
+    /// the volume lost that way is returned. Lava never enters a `wall` cell,
+    /// nor crosses the edge of the map: there it ponds.
     #[allow(clippy::too_many_arguments)]
     pub fn pour(
         &mut self,
@@ -104,6 +105,7 @@ impl LavaFlows {
         surface: &mut [f64],
         gained: &mut [f64],
         outlet: &[bool],
+        wall: &[bool],
         vent: usize,
         volume: f64,
         thickness: f64,
@@ -145,7 +147,7 @@ impl LavaFlows {
                         continue;
                     }
                     let j = (y * nx + x) as usize;
-                    if outlet[j] || self.coated[j] == self.pour {
+                    if outlet[j] || wall[j] || self.coated[j] == self.pour {
                         continue;
                     }
                     let room = (surface[here] - surface[j]).min(thickness);
@@ -171,7 +173,7 @@ impl LavaFlows {
                     continue;
                 }
                 let j = (y * nx + x) as usize;
-                if surface[j] < surface[lowest] {
+                if !wall[j] && surface[j] < surface[lowest] {
                     lowest = j;
                     step = len * grid.dx;
                 }
@@ -183,7 +185,7 @@ impl LavaFlows {
             }
             // Nowhere lower to go: pond until the hollow overflows. The front
             // has travelled across the pond to where it spills.
-            match self.fill_pond(grid, surface, gained, outlet, here, &mut left) {
+            match self.fill_pond(grid, surface, gained, outlet, wall, here, &mut left) {
                 Some(spill) => {
                     let (sx, sy) = ((spill as i32) % nx, (spill as i32) / nx);
                     travelled += grid.dx * (((sx - cx).pow(2) + (sy - cy).pow(2)) as f64).sqrt();
@@ -208,12 +210,14 @@ impl LavaFlows {
 
     /// Raise a level pond from the hollow at `start` until it finds a way out
     /// or the lava runs out. Returns the cell the lava spills to, if any.
+    #[allow(clippy::too_many_arguments)]
     fn fill_pond(
         &mut self,
         grid: &Grid,
         surface: &mut [f64],
         gained: &mut [f64],
         outlet: &[bool],
+        wall: &[bool],
         start: usize,
         left: &mut f64,
     ) -> Option<usize> {
@@ -240,7 +244,9 @@ impl LavaFlows {
                     let j = (y * nx + x) as usize;
                     if self.ponded[j] != self.pond {
                         self.ponded[j] = self.pond;
-                        self.rim.push(Rim { z: surface[j], i: j as u32 });
+                        if !wall[j] {
+                            self.rim.push(Rim { z: surface[j], i: j as u32 });
+                        }
                     }
                 }
             }
@@ -396,6 +402,7 @@ mod tests {
             &mut surface,
             &mut gained,
             &outlet,
+            &outlet,
             grid.idx(3, 4),
             volume,
             thickness,
@@ -438,6 +445,7 @@ mod tests {
             &mut surface,
             &mut gained,
             &outlet,
+            &outlet,
             grid.idx(20, 20),
             volume,
             1.0,
@@ -472,6 +480,7 @@ mod tests {
         let before = surface.clone();
         let mut gained = vec![0.0; grid.len()];
         let outlet: Vec<bool> = (0..grid.len()).map(|i| i % 64 == 0).collect();
+        let none = vec![false; grid.len()];
         let cell_area = grid.dx * grid.dx;
         let mut flows = LavaFlows::new(grid.len());
 
@@ -481,7 +490,7 @@ mod tests {
         let (mut poured, mut lost) = (0.0, 0.0);
         for k in 0..400 {
             let vent = grid.idx(40 + k % 5, 10 + (k * 7) % 44);
-            lost += flows.pour(&grid, &mut surface, &mut gained, &outlet, vent, unit, 8.0, f64::INFINITY);
+            lost += flows.pour(&grid, &mut surface, &mut gained, &outlet, &none, vent, unit, 8.0, f64::INFINITY);
             poured += unit;
         }
 
@@ -499,6 +508,26 @@ mod tests {
         // Repeated units pile up into a field far wider than one cell.
         let covered = gained.iter().filter(|&&g| g > 0.0).count();
         assert!(covered > 1500, "covered {covered} cells");
+
+        // Make the same edge a wall instead: the lava ponds against it and
+        // none is lost.
+        let mut surface = before.clone();
+        let mut gained = vec![0.0; grid.len()];
+        let mut lost = 0.0;
+        for k in 0..400 {
+            let vent = grid.idx(40 + k % 5, 10 + (k * 7) % 44);
+            lost += flows.pour(&grid, &mut surface, &mut gained, &none, &outlet, vent, unit, 8.0, f64::INFINITY);
+        }
+        let kept: f64 = gained.iter().sum::<f64>() * cell_area;
+        assert_eq!(lost, 0.0, "nothing leaves through a wall");
+        assert!((kept / poured - 1.0).abs() < 1.0e-9);
+        for i in 0..grid.len() {
+            if outlet[i] {
+                assert_eq!(gained[i], 0.0, "lava never enters a wall");
+            }
+        }
+        let against: f64 = (0..64).map(|y| gained[grid.idx(1, y)]).sum();
+        assert!(against > 0.0, "lava should pond against the wall");
     }
 
     #[test]
@@ -530,6 +559,7 @@ mod tests {
                 &grid,
                 &mut surface,
                 &mut gained,
+                &outlet,
                 &outlet,
                 grid.idx(3, 4),
                 volume,

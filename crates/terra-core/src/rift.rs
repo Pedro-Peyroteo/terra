@@ -1,0 +1,234 @@
+//! Rifting: stretching, cooling and normal faults.
+//!
+//! When a continent is pulled apart, its crust and the lithosphere beneath
+//! thin. McKenzie's (1978) uniform-stretching model describes what follows
+//! for a stretching factor `beta` (how many times longer the region has
+//! become):
+//!
+//! * **During rifting** the land sinks, because light crust is replaced by
+//!   denser mantle, partly offset by the hot, light asthenosphere that wells
+//!   up beneath:
+//!
+//!   ```text
+//!   S_i = a (1 - 1/beta) [(rho_m - rho_c)(t_c/a)(1 - alpha T1 t_c / 2a) - alpha T1 rho_m / 2]
+//!         / (rho_m (1 - alpha T1))
+//!   ```
+//!
+//! * **Afterwards** the lithosphere cools and thickens again, and the land
+//!   keeps sinking, ever more slowly:
+//!
+//!   ```text
+//!   S_t(t) = E0 (beta / pi) sin(pi / beta) (1 - exp(-t / tau)),
+//!   E0 = 4 a alpha T1 / pi²,   tau = a² / (pi² kappa)
+//!   ```
+//!
+//! Both are the *air-loaded* forms: the subsidence the stretching drives on
+//! its own. Water and sediment that fill the sinking land weigh it down
+//! further; the model gets that from its isostasy, so the familiar
+//! water-loaded figures (about 2 km for beta = 2) emerge rather than being
+//! imposed.
+//!
+//! Rifting also breaks the brittle upper crust into tilted blocks along
+//! normal faults. Each fault here drops its hanging wall and raises its
+//! footwall by a fraction of that, both fading with distance from the fault:
+//! a kinematic stand-in for flexural fault-block models (e.g. Kusznir et
+//! al. 1991).
+
+use crate::climate::SECONDS_PER_YEAR;
+use crate::Grid;
+use std::f64::consts::PI;
+
+/// Constants of the stretching model (McKenzie 1978, as usually tabulated).
+pub const LITHOSPHERE: f64 = 125_000.0;
+pub const CRUST: f64 = 35_000.0;
+pub const MANTLE_DENSITY: f64 = 3330.0;
+pub const CRUST_DENSITY: f64 = 2800.0;
+pub const EXPANSIVITY: f64 = 3.28e-5;
+pub const BASAL_TEMPERATURE: f64 = 1333.0;
+/// Thermal diffusivity of the lithosphere, m²/s.
+pub const DIFFUSIVITY: f64 = 8.0e-7;
+
+/// Air-loaded subsidence during rifting, m, for stretching factor `beta`.
+pub fn initial_subsidence(beta: f64) -> f64 {
+    if beta <= 1.0 {
+        return 0.0;
+    }
+    let (a, tc) = (LITHOSPHERE, CRUST);
+    let at = EXPANSIVITY * BASAL_TEMPERATURE;
+    let bracket = (MANTLE_DENSITY - CRUST_DENSITY) * (tc / a) * (1.0 - at * tc / (2.0 * a))
+        - at * MANTLE_DENSITY / 2.0;
+    a * (1.0 - 1.0 / beta) * bracket / (MANTLE_DENSITY * (1.0 - at))
+}
+
+/// Thermal time constant, years.
+pub fn thermal_time() -> f64 {
+    LITHOSPHERE * LITHOSPHERE / (PI * PI * DIFFUSIVITY) / SECONDS_PER_YEAR
+}
+
+/// Air-loaded thermal subsidence that will eventually follow rifting, m.
+pub fn thermal_subsidence(beta: f64) -> f64 {
+    if beta <= 1.0 {
+        return 0.0;
+    }
+    let e0 = 4.0 * LITHOSPHERE * EXPANSIVITY * BASAL_TEMPERATURE / (PI * PI);
+    e0 * (beta / PI) * (PI / beta).sin()
+}
+
+/// A normal fault, given as a straight trace on the map.
+#[derive(Clone, Copy, Debug)]
+pub struct Fault {
+    /// End points of its trace, metres.
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    /// A map direction pointing into the hanging wall (it need not be a
+    /// unit vector).
+    pub hanging_wall: (f64, f64),
+    /// Total drop of the hanging wall at the fault over the rifting, m.
+    pub throw: f64,
+    /// Footwall rise as a fraction of the hanging-wall drop.
+    pub footwall_ratio: f64,
+    /// Distance over which the motion fades, m.
+    pub decay: f64,
+}
+
+impl Fault {
+    /// Vertical motion at map point `(x, y)` as a fraction of the throw:
+    /// negative on the hanging wall, positive on the footwall.
+    pub fn profile(&self, x: f64, y: f64) -> f64 {
+        let (ax, ay) = self.from;
+        let (bx, by) = (self.to.0 - ax, self.to.1 - ay);
+        let length2 = bx * bx + by * by;
+        let along = if length2 > 0.0 {
+            (((x - ax) * bx + (y - ay) * by) / length2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (px, py) = (x - (ax + along * bx), y - (ay + along * by));
+        let distance = (px * px + py * py).sqrt();
+        let fade = (-distance / self.decay).exp();
+        if px * self.hanging_wall.0 + py * self.hanging_wall.1 >= 0.0 {
+            -fade
+        } else {
+            self.footwall_ratio * fade
+        }
+    }
+}
+
+/// A rifting episode over the map.
+pub struct Rift {
+    /// Rifting lasts from `start` to `end`, years of model time; cooling
+    /// follows.
+    pub start: f64,
+    pub end: f64,
+    /// Stretching factor at each cell (1 where the land is not stretched).
+    pub beta: Vec<f64>,
+    pub faults: Vec<Fault>,
+    /// For each cell: the air-loaded initial and eventual thermal
+    /// subsidence, and the faults' combined motion per metre of throw.
+    initial: Vec<f64>,
+    thermal: Vec<f64>,
+    faulting: Vec<f64>,
+}
+
+impl Rift {
+    pub fn new(grid: &Grid, start: f64, end: f64, beta: Vec<f64>, faults: Vec<Fault>) -> Self {
+        assert!(end > start);
+        assert_eq!(beta.len(), grid.len());
+        let initial = beta.iter().map(|&b| initial_subsidence(b)).collect();
+        let thermal = beta.iter().map(|&b| thermal_subsidence(b)).collect();
+        let faulting = (0..grid.len())
+            .map(|i| {
+                let (x, y) = ((i % grid.nx) as f64 * grid.dx, (i / grid.nx) as f64 * grid.dx);
+                faults.iter().map(|f| f.throw * f.profile(x, y)).sum()
+            })
+            .collect();
+        Self { start, end, beta, faults, initial, thermal, faulting }
+    }
+
+    /// Mean vertical velocity of the rock at each cell over the step
+    /// `[from, from + dt]`, m/yr (negative is sinking), written to `out`.
+    pub fn rates(&self, from: f64, dt: f64, out: &mut [f64]) {
+        let duration = self.end - self.start;
+        let rifting = ((from + dt).min(self.end) - from.max(self.start)).max(0.0) / dt;
+        // Thermal subsidence so far, as a fraction of its total, at the
+        // start and end of the step.
+        let tau = thermal_time();
+        let cooled = |t: f64| if t > self.end { 1.0 - (-(t - self.end) / tau).exp() } else { 0.0 };
+        let cooling = (cooled(from + dt) - cooled(from)) / dt;
+        for (i, rate) in out.iter_mut().enumerate() {
+            *rate = rifting * (self.faulting[i] - self.initial[i]) / duration
+                - cooling * self.thermal[i];
+        }
+    }
+
+    /// The faults' combined motion at each cell over the whole rifting, m.
+    pub fn fault_motion(&self) -> &[f64] {
+        &self.faulting
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subsidence_matches_hand_calculations_from_the_formulas() {
+        // alpha T1 = 0.04372; bracket = 530 * 0.28 * 0.99388 - 72.80 = 74.7;
+        // S_i(2) = 125000 * 0.5 * 74.7 / (3330 * 0.95628) = 1466 m.
+        assert!((initial_subsidence(2.0) / 1466.0 - 1.0).abs() < 0.005, "{}", initial_subsidence(2.0));
+        // Loaded by water instead of air, the same stretching gives about
+        // 2.1 km: rho_m (1 - alpha T1) / (rho_m (1 - alpha T1) - rho_w).
+        let water_loaded = initial_subsidence(2.0) * 3184.4 / (3184.4 - 1000.0);
+        assert!((water_loaded / 2137.0 - 1.0).abs() < 0.005, "{water_loaded}");
+        // tau = a² / (pi² kappa) = 62 Myr; E0 (air) = 4 a alpha T1 / pi² = 2.2 km,
+        // so for beta = 2 the eventual thermal subsidence is (2/pi) E0 = 1.41 km.
+        assert!((thermal_time() / 62.4e6 - 1.0).abs() < 0.01, "{}", thermal_time());
+        assert!((thermal_subsidence(2.0) / 1410.0 - 1.0).abs() < 0.005, "{}", thermal_subsidence(2.0));
+        // No stretching, no subsidence; more stretching, more of both.
+        assert_eq!(initial_subsidence(1.0), 0.0);
+        assert!(initial_subsidence(4.0) > initial_subsidence(2.0));
+        assert!(thermal_subsidence(4.0) > thermal_subsidence(2.0));
+    }
+
+    #[test]
+    fn a_fault_drops_its_hanging_wall_and_raises_its_footwall() {
+        let fault = Fault {
+            from: (5000.0, 0.0),
+            to: (5000.0, 10_000.0),
+            hanging_wall: (1.0, 0.0),
+            throw: 1000.0,
+            footwall_ratio: 0.25,
+            decay: 2000.0,
+        };
+        // Right at the trace: the full drop on one side, a quarter of it up
+        // on the other.
+        assert!((fault.profile(5000.0001, 5000.0) + 1.0).abs() < 1.0e-6);
+        assert!((fault.profile(4999.9999, 5000.0) - 0.25).abs() < 1.0e-6);
+        // Fading with distance.
+        assert!((fault.profile(7000.0, 5000.0) + (-1.0f64).exp()).abs() < 1.0e-12);
+        assert!((fault.profile(3000.0, 5000.0) - 0.25 * (-1.0f64).exp()).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn rates_add_up_to_the_full_subsidence() {
+        let grid = Grid::new(10, 10, 1000.0);
+        let beta = vec![2.0; grid.len()];
+        let rift = Rift::new(&grid, 1.0e6, 11.0e6, beta, Vec::new());
+        let mut rates = vec![0.0; grid.len()];
+        let (mut sunk, mut t, dt) = (0.0, 0.0, 50_000.0);
+        while t < 11.0e6 {
+            rift.rates(t, dt, &mut rates);
+            sunk -= rates[0] * dt;
+            t += dt;
+        }
+        assert!((sunk / initial_subsidence(2.0) - 1.0).abs() < 1.0e-9, "{sunk}");
+        // A thermal time constant later, 1 - 1/e of the thermal subsidence.
+        while t < 11.0e6 + thermal_time() {
+            rift.rates(t, dt, &mut rates);
+            sunk -= rates[0] * dt;
+            t += dt;
+        }
+        let expected = initial_subsidence(2.0) + (1.0 - (-1.0f64).exp()) * thermal_subsidence(2.0);
+        assert!((sunk / expected - 1.0).abs() < 1.0e-3, "{sunk} vs {expected}");
+    }
+}

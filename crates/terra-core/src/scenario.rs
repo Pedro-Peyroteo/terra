@@ -2,6 +2,7 @@
 
 use crate::lava::{Fissure, Volcanism};
 use crate::model::{Model, Params};
+use crate::rift::{Fault, Rift};
 use crate::noise;
 use crate::strat::{Layer, Material, Stratigraphy};
 use crate::Grid;
@@ -12,6 +13,9 @@ pub enum Scenario {
     Escarpment,
     /// Fissure eruptions bury a sedimentary plain under a pile of lava.
     LavaPlateau,
+    /// A plain buried by flood basalt rifts, opens to the sea, and is left to
+    /// erode: the escarpment's start, made rather than drawn.
+    BasaltToEscarpment,
     /// A band of sustained uplift cutting through tilted hard and soft beds.
     MountainBelt,
     /// The mountain belt rising through an ice age.
@@ -21,9 +25,10 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 5] = [
+    pub const ALL: [Scenario; 6] = [
         Scenario::Escarpment,
         Scenario::LavaPlateau,
+        Scenario::BasaltToEscarpment,
         Scenario::MountainBelt,
         Scenario::GlaciatedRange,
         Scenario::UpliftingBlock,
@@ -33,6 +38,7 @@ impl Scenario {
         match self {
             Scenario::Escarpment => "Rifted-margin escarpment",
             Scenario::LavaPlateau => "Lava plateau",
+            Scenario::BasaltToEscarpment => "Flood basalt to escarpment",
             Scenario::MountainBelt => "Mountain belt",
             Scenario::GlaciatedRange => "Glaciated range",
             Scenario::UpliftingBlock => "Uplifting block",
@@ -53,6 +59,12 @@ impl Scenario {
                  lava pours from fissures, flow upon flow, into a pile over a kilometre \
                  thick. Then the eruptions stop and rivers begin to cut it up. The story \
                  before the escarpment."
+            }
+            Scenario::BasaltToEscarpment => {
+                "A Karoo-like plain is buried by flood basalt, then rifts along its \
+                 eastern side: faults drop blocks, the stretched margin sinks, and the \
+                 sea breaks in. For the rest of 183 million years rivers cut back into \
+                 the basalt plateau. Model time 0 stands for 183 million years ago."
             }
             Scenario::MountainBelt => {
                 "Rock rises along a central belt and drains north and south. Tilted hard \
@@ -76,6 +88,7 @@ impl Scenario {
         match self {
             Scenario::Escarpment => escarpment(nx, ny, seed),
             Scenario::LavaPlateau => lava_plateau(nx, ny, seed),
+            Scenario::BasaltToEscarpment => basalt_to_escarpment(nx, ny, seed),
             Scenario::MountainBelt => mountain_belt(nx, ny, seed),
             Scenario::GlaciatedRange => glaciated_range(nx, ny, seed),
             Scenario::UpliftingBlock => uplifting_block(nx, ny, seed),
@@ -103,6 +116,10 @@ const TEXTURE_SCALE: f64 = 3000.0;
 /// slope building (of order 10² to 10³; Kaufman et al. 1991; Yuan et al.
 /// 2019).
 const MARINE_DIFFUSIVITY: f64 = 300.0;
+/// Depth over which that spreading dies away by a factor of e, m: of the
+/// order of storm wave base on open shelves (tens of metres to about 100 m).
+/// A plausible choice, for the validation pass to calibrate.
+const WAVE_DEPTH: f64 = 100.0;
 
 /// Bulk densities, kg/m³: typical values for each rock type (as tabulated,
 /// for example, by Telford et al. 1990), rounded.
@@ -238,6 +255,7 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         texture_seed: seed,
         // Sediment offshore (accuracy pass A2).
         marine_diffusivity: MARINE_DIFFUSIVITY,
+        wave_depth: WAVE_DEPTH,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
@@ -306,6 +324,7 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         texture_seed: seed,
         // Sediment offshore (accuracy pass A2).
         marine_diffusivity: MARINE_DIFFUSIVITY,
+        wave_depth: WAVE_DEPTH,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![0.0; n], strat, params);
@@ -345,6 +364,141 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         (4000.0, 2000.0),
         seed,
     ));
+    model
+}
+
+/// The Karoo-like succession of the lava plateau, with a dolerite sill.
+fn karoo_rocks() -> (Stratigraphy, u8, u8) {
+    let materials = vec![
+        Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE).with_density(density::SANDSTONE),
+        Material::new("Red mudstone", 0.3e-3, color::RED_BEDS).with_density(density::MUDSTONE),
+        Material::new("Dolerite", 0.04e-3, color::DOLERITE).with_density(density::DOLERITE),
+        Material::new("Mudstone and sandstone", 0.175e-3, color::MUDSTONE).with_density(density::MUDSTONE),
+    ];
+    let layers = vec![
+        Layer { material: 0, base: 600.0 },
+        Layer { material: 1, base: 450.0 },
+        Layer { material: 2, base: 400.0 },
+        Layer { material: 1, base: 250.0 },
+        Layer { material: 3, base: 0.0 },
+    ];
+    let mut strat = Stratigraphy::new(materials, layers);
+    let lava = strat.add_material(
+        Material::new("Flood basalt", 0.075e-3, color::BASALT).with_density(density::BASALT),
+    );
+    (strat, lava, 2)
+}
+
+fn basalt_to_escarpment(nx: usize, ny: usize, seed: u64) -> Model {
+    let grid = Grid::new(nx, ny, 400.0);
+    let (width, height) = grid.extent();
+    let n = grid.len();
+
+    // A broad interior plain about 800 m up, draining gently to both edges:
+    // west to the continental interior, east to land that is still part of
+    // the same continent (the other side of Gondwana).
+    let mut z = vec![0.0; n];
+    let mut base = vec![false; n];
+    for y in 0..ny {
+        for x in 0..nx {
+            let i = grid.idx(x, y);
+            z[i] = 800.0
+                + 40.0 * noise::fbm(x as f64 / 40.0, y as f64 / 40.0, 5, seed)
+                + 2.0 * noise::white(x, y, seed ^ 0xA5A5);
+            if x == 0 || x == nx - 1 {
+                z[i] = 760.0;
+                base[i] = true;
+            }
+        }
+    }
+    let (strat, lava, dolerite) = karoo_rocks();
+
+    let params = Params {
+        dt: 50_000.0,
+        diffusivity: 0.01,
+        // Crust over mantle: 2700 / 3300.
+        isostasy: 2700.0 / 3300.0,
+        elastic_thickness: 25_000.0,
+        inland_lowering: 3.0e-6,
+        deposition: 1.0,
+        multiple_flow: true,
+        flow_exponent: 1.0,
+        // Moist air from the east, once there is an ocean there.
+        orographic: true,
+        wind_from: 90.0,
+        precipitation: 0.5,
+        storm_fraction: 0.008,
+        // The escarpment's stylised sea-level history, on this clock: the
+        // Late Cretaceous high 90 million years ago, ice ages at the end.
+        highstand: 150.0,
+        highstand_time: 93.0e6,
+        highstand_width: 25.0e6,
+        cycle_period: 100_000.0,
+        cycles_from: 180.4e6,
+        cycle_sea_fall: 120.0,
+        // Hillslopes and rock texture (accuracy pass A1).
+        channel_area: CHANNEL_AREA,
+        critical_slope: CRITICAL_SLOPE,
+        texture_strength: TEXTURE_STRENGTH,
+        texture_scale: TEXTURE_SCALE,
+        texture_seed: seed,
+        // Sediment offshore (accuracy pass A2).
+        marine_diffusivity: MARINE_DIFFUSIVITY,
+        wave_depth: WAVE_DEPTH,
+        ..Params::default()
+    };
+    let mut model = Model::new(grid, z, base, vec![0.0; n], strat, params);
+    model.fill_depressions();
+
+    // Flood basalt over 2 million years, about 1.2 km deep on average, from
+    // fissures trending a little west of north; as in the lava plateau.
+    let fissure = |x0: f64, y0: f64, x1: f64, y1: f64| Fissure {
+        from: (x0 * width, y0 * height),
+        to: (x1 * width, y1 * height),
+    };
+    let fissures = vec![
+        fissure(0.20, 0.10, 0.14, 0.50),
+        fissure(0.42, 0.06, 0.36, 0.46),
+        fissure(0.64, 0.18, 0.57, 0.60),
+        fissure(0.32, 0.52, 0.27, 0.86),
+        fissure(0.84, 0.12, 0.80, 0.44),
+    ];
+    let cell_area = grid.dx * grid.dx;
+    let (start, end) = (0.2e6, 2.2e6);
+    let volume = 1200.0 * n as f64 * cell_area;
+    model.volcanism = Some(Volcanism::new(
+        n,
+        fissures,
+        lava,
+        Some(dolerite),
+        (start, end),
+        volume / (end - start),
+        15.0,
+        3.0 * ny as f64 * 15.0 * cell_area,
+        (4000.0, 2000.0),
+        seed,
+    ));
+
+    // Rifting from 3 to 25 million years. Stretching grows from nothing at a
+    // hinge just east of the middle to a factor of 4 at the east edge, where
+    // the continent finally breaks; three normal faults step the margin down
+    // toward the east.
+    let beta: Vec<f64> = (0..n)
+        .map(|i| {
+            let x = (i % nx) as f64 / (nx - 1) as f64;
+            1.0 + 3.0 * smoothstep((x - 0.55) / 0.45)
+        })
+        .collect();
+    let fault = |x: f64| Fault {
+        from: (x * width, 0.0),
+        to: (x * width, height),
+        hanging_wall: (1.0, 0.0),
+        throw: 1200.0,
+        footwall_ratio: 0.25,
+        decay: 6000.0,
+    };
+    let faults = vec![fault(0.62), fault(0.72), fault(0.82)];
+    model.rift = Some(Rift::new(&model.grid, 3.0e6, 25.0e6, beta, faults));
     model
 }
 
@@ -410,6 +564,7 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
         texture_seed: seed,
         // Sediment offshore (accuracy pass A2).
         marine_diffusivity: MARINE_DIFFUSIVITY,
+        wave_depth: WAVE_DEPTH,
         ..Params::default()
     };
     Model::new(grid, z, base, uplift, strat, params)

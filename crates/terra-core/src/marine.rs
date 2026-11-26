@@ -13,28 +13,80 @@
 //! z_new - r * laplacian(z_new) = z_old + supply,     r = D dt / dx²
 //! ```
 //!
-//! over the sea cells, solved by conjugate gradients. Land cells and the
+//! over the sea cells, solved by conjugate gradients. The transport is
+//! driven by waves, whose stirring of the bed dies away with depth, so the
+//! diffusivity falls off exponentially with water depth (Kaufman et al.
+//! 1991; Rivenaes 1992): each cell carries a *mobility*, the fraction of
+//! `r` that applies there, and a link between two cells takes the mean of
+//! theirs. This is what builds a shelf near wave base and a slope beyond it.
+//! Land cells and the
 //! edges of the map are walls that nothing crosses; open-ocean cells keep
 //! their floor, and whatever diffuses into them leaves the map. The sum of
 //! the equations shows that the sediment added is exactly what the sea floor
 //! gained plus what reached the open ocean, which is how the model accounts
 //! for it.
+//!
+//! The diffusion is a model of *sediment* transport, so a cell can only send
+//! on sediment it has: its cover, what arrives this step, and what flows in
+//! from upslope. Bare rock is not worn away. Each exchange between two cells
+//! is scaled by a limiter belonging to the higher of the two, and passes
+//! shrink the limiters of cells that would otherwise send out more than they
+//! have, until none does by more than a centimetre. Each limit is set for
+//! the cell sitting on its rock, where it ends up, which is what makes the
+//! passes converge in a handful. Every pass is a symmetric linear solve, so
+//! sediment is still exactly conserved; any rock the last pass still
+//! removes is reported. The open ocean is never a source of sediment.
 
-use crate::Grid;
+use crate::{maths, Grid};
 
-/// The four neighbours used by the sea-floor Laplacian.
+/// Share of the shallow-water spreading rate that remains far below wave
+/// base, where gravity flows and bottom currents still move sediment, but
+/// slowly. Not taken from a source: it keeps deep slopes from steepening
+/// without limit, and is for the validation pass to check.
+pub const DEEP_MOBILITY: f64 = 0.01;
+
+/// The share of the marine diffusivity that applies `depth` metres below
+/// sea level: wave stirring dies away exponentially with depth over
+/// `wave_depth` (Kaufman et al. 1991), down to [`DEEP_MOBILITY`].
+pub fn mobility(depth: f64, wave_depth: f64) -> f64 {
+    DEEP_MOBILITY + (1.0 - DEEP_MOBILITY) * maths::exp(-depth.max(0.0) / wave_depth)
+}
+
+/// The four neighbours used by the sea-floor Laplacian: east, west, south,
+/// north. Unknowns are numbered in grid order, so west and north come
+/// before a cell and east and south after it.
 const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+const NONE: u32 = u32::MAX;
 
 /// The conjugate-gradient solve stops when the residual has fallen to this
-/// fraction of the right-hand side.
-const TOLERANCE: f64 = 1.0e-13;
+/// fraction of the right-hand side. Sediment is conserved exactly whatever
+/// the tolerance, because what reaches the open ocean is worked out as what
+/// was supplied less what stayed; the tolerance only decides how precisely
+/// it is spread.
+const TOLERANCE: f64 = 1.0e-10;
 const MAX_ITERATIONS: usize = 20_000;
+/// Passes of limiting what each cell may send on: at most this many, and
+/// no more once no cell sends more than `SLACK` beyond what it has.
+const LIMITER_PASSES: usize = 8;
+const SLACK: f64 = 0.01;
 
 /// Scratch space for the marine step, reusable from step to step.
 pub struct Marine {
     /// For each cell, its place among the unknowns, or `u32::MAX`.
     index: Vec<u32>,
     cells: Vec<u32>,
+    /// For each unknown, its four neighbours in `SIDES` order: the
+    /// neighbouring unknown (or `NONE`), and the neighbouring cell (or `NONE`
+    /// off the map).
+    near: Vec<[u32; 4]>,
+    near_cell: Vec<[u32; 4]>,
+    /// For each unknown: the conductance of the link to each of its four
+    /// neighbours, `r` times the mean mobility of its two ends (0 where the
+    /// neighbour is land or off the map), then the same scaled by the
+    /// limiter, and how much of its sediment each cell may send.
+    base: Vec<[f64; 4]>,
+    links: Vec<[f64; 4]>,
+    limiter: Vec<f64>,
     diagonal: Vec<f64>,
     rhs: Vec<f64>,
     x: Vec<f64>,
@@ -42,8 +94,24 @@ pub struct Marine {
     direction: Vec<f64>,
     product: Vec<f64>,
     preconditioned: Vec<f64>,
-    /// Iterations the last solve took.
+    /// Conjugate-gradient iterations the last step took, over all its
+    /// passes, and the passes it took.
     pub iterations: usize,
+    pub passes: usize,
+    /// Rock the last step still wore away below the sediment, summed over
+    /// cells, m: what the limiter did not catch.
+    pub rock_removed: f64,
+    /// Sediment the last step carried across the links into the open ocean,
+    /// summed over cells, m (not counting supply delivered straight to it).
+    pub boundary_flux: f64,
+    /// The reciprocals of the incomplete-Cholesky pivots of the current
+    /// links.
+    pivots: Vec<f64>,
+    /// Each link times its own end's reciprocal pivot, for the sweeps; 0
+    /// where the neighbour is not an unknown.
+    gains: Vec<[f64; 4]>,
+    /// What the last solve added to the sea floor, summed over cells, m.
+    kept: f64,
 }
 
 impl Marine {
@@ -51,6 +119,11 @@ impl Marine {
         Self {
             index: vec![u32::MAX; cells],
             cells: Vec::new(),
+            near: Vec::new(),
+            near_cell: Vec::new(),
+            base: Vec::new(),
+            links: Vec::new(),
+            limiter: Vec::new(),
             diagonal: Vec::new(),
             rhs: Vec::new(),
             x: Vec::new(),
@@ -59,16 +132,25 @@ impl Marine {
             product: Vec::new(),
             preconditioned: Vec::new(),
             iterations: 0,
+            passes: 0,
+            rock_removed: 0.0,
+            boundary_flux: 0.0,
+            pivots: Vec::new(),
+            gains: Vec::new(),
+            kept: 0.0,
         }
     }
 
     /// One implicit step of sea-floor diffusion with `r = D dt / dx²`.
     ///
     /// `sea` marks cells under the sea, `open` the open-ocean cells among
-    /// them (whose floor is held), and `supply` the thickness of sediment
-    /// arriving at each cell this step. Sea cells that are not open are
-    /// updated in `z`. Returns the thickness, summed over cells, that left
-    /// through the open ocean, including any supply delivered straight to it.
+    /// them (whose floor is held), `supply` the thickness of sediment
+    /// arriving at each cell this step, `cover` the sediment already lying
+    /// on each cell, and `mobility` the fraction of `r` that applies at each
+    /// cell. Sea cells that are not open are updated in `z`.
+    /// Returns the thickness, summed over cells, that left through the open
+    /// ocean, including any supply delivered straight to it.
+    #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
         grid: &Grid,
@@ -76,6 +158,8 @@ impl Marine {
         sea: &[bool],
         open: &[bool],
         supply: &[f64],
+        cover: &[f64],
+        mobility: &[f64],
         r: f64,
     ) -> f64 {
         let (nx, ny) = (grid.nx as i32, grid.ny as i32);
@@ -91,8 +175,32 @@ impl Marine {
             }
         }
         let m = self.cells.len();
+        self.rock_removed = 0.0;
         if m == 0 {
             return out;
+        }
+        self.near.clear();
+        self.near_cell.clear();
+        self.base.clear();
+        for &c in &self.cells {
+            let c = c as usize;
+            let (cx, cy) = ((c as i32) % nx, (c as i32) / nx);
+            let (mut near, mut near_cell, mut base) = ([NONE; 4], [NONE; 4], [0.0; 4]);
+            for (s, &(dx, dy)) in SIDES.iter().enumerate() {
+                let (x, y) = (cx + dx, cy + dy);
+                if x < 0 || y < 0 || x >= nx || y >= ny {
+                    continue;
+                }
+                let j = (y * nx + x) as usize;
+                near_cell[s] = j as u32;
+                near[s] = self.index[j];
+                if sea[j] {
+                    base[s] = r * 0.5 * (mobility[c] + mobility[j]);
+                }
+            }
+            self.near.push(near);
+            self.near_cell.push(near_cell);
+            self.base.push(base);
         }
         if r <= 0.0 {
             // No spreading: sediment stays where it arrives.
@@ -100,60 +208,119 @@ impl Marine {
                 z[c as usize] += supply[c as usize];
             }
             self.iterations = 0;
+            self.passes = 0;
             return out;
         }
 
-        // Diagonal and right-hand side.
-        self.diagonal.clear();
-        self.rhs.clear();
-        for &c in &self.cells {
+        // Start from the sea floor plus its supply, every cell free to send.
+        self.x.clear();
+        self.x.extend(self.cells.iter().map(|&c| z[c as usize] + supply[c as usize]));
+        self.limiter.clear();
+        self.limiter.resize(m, 1.0);
+        self.resize(m);
+        self.iterations = 0;
+        self.passes = 0;
+        for pass in 0..LIMITER_PASSES {
+            self.passes += 1;
+            self.link(z, open);
+            self.solve(z, sea, supply);
+            let excess = self.tighten(z, open, supply, cover);
+            if pass + 1 == LIMITER_PASSES || excess <= SLACK {
+                break;
+            }
+        }
+        for (k, &c) in self.cells.iter().enumerate() {
             let c = c as usize;
-            let (cx, cy) = ((c as i32) % nx, (c as i32) / nx);
-            let mut diagonal = 1.0;
-            let mut rhs = z[c] + supply[c];
-            for &(dx, dy) in &SIDES {
-                let (x, y) = (cx + dx, cy + dy);
-                if x < 0 || y < 0 || x >= nx || y >= ny {
+            let floor = z[c] - cover[c];
+            self.rock_removed += (floor - self.x[k]).max(0.0);
+        }
+
+        // What crossed into the open ocean: what was supplied less what the
+        // sea floor kept. (The flux across the boundary links gives the same
+        // to within the solver's tolerance; see `boundary_flux`.)
+        let supplied: f64 = self.cells.iter().map(|&c| supply[c as usize]).sum();
+        self.boundary_flux = self.flux_out(z, open);
+        out += supplied - self.kept;
+        for (k, &c) in self.cells.iter().enumerate() {
+            z[c as usize] = self.x[k];
+        }
+        out
+    }
+
+    /// Conductance of each link from the current estimate: its base
+    /// conductance times the limiter of whichever end is higher. A link down
+    /// from the open ocean carries nothing.
+    fn link(&mut self, z: &[f64], open: &[bool]) {
+        self.links.clear();
+        for k in 0..self.cells.len() {
+            let mut links = [0.0; 4];
+            for s in 0..4 {
+                if self.base[k][s] == 0.0 {
                     continue;
                 }
-                let j = (y * nx + x) as usize;
-                if sea[j] {
-                    diagonal += r;
-                    if open[j] {
-                        rhs += r * z[j];
+                let l = self.near[k][s];
+                if l == NONE {
+                    let j = self.near_cell[k][s] as usize;
+                    if open[j] && self.x[k] >= z[j] {
+                        links[s] = self.base[k][s] * self.limiter[k];
                     }
+                } else {
+                    let l = l as usize;
+                    let upper = if self.x[k] >= self.x[l] { k } else { l };
+                    links[s] = self.base[k][s] * self.limiter[upper];
+                }
+            }
+            self.links.push(links);
+        }
+    }
+
+    /// Solve the implicit step with the current links, warm-started from the
+    /// current estimate.
+    fn solve(&mut self, z: &[f64], sea: &[bool], supply: &[f64]) {
+        let m = self.cells.len();
+        // Solve for the change: A d = supply + sum of links x (neighbour's
+        // floor - own floor), so the tolerance is measured against what moves.
+        self.diagonal.clear();
+        self.rhs.clear();
+        for k in 0..m {
+            let c = self.cells[k] as usize;
+            let mut diagonal = 1.0;
+            let mut rhs = supply[c];
+            for s in 0..4 {
+                let j = self.near_cell[k][s];
+                if j != NONE && sea[j as usize] {
+                    diagonal += self.links[k][s];
+                    rhs += self.links[k][s] * (z[j as usize] - z[c]);
                 }
             }
             self.diagonal.push(diagonal);
             self.rhs.push(rhs);
         }
-
-        // Jacobi-preconditioned conjugate gradients, from the sea floor
-        // plus its supply.
-        self.x.clear();
-        self.x.extend(self.cells.iter().map(|&c| z[c as usize] + supply[c as usize]));
-        self.resize(m);
-        self.apply(grid, sea, r);
+        self.factor();
+        // Warm start from the current estimate, as a change.
+        for k in 0..m {
+            self.x[k] -= z[self.cells[k] as usize];
+        }
+        apply(&self.diagonal, &self.links, &self.near, &self.x, &mut self.product);
         for k in 0..m {
             self.residual[k] = self.rhs[k] - self.product[k];
-            self.preconditioned[k] = self.residual[k] / self.diagonal[k];
         }
+        precondition(&self.pivots, &self.gains, &self.near, &self.residual, &mut self.preconditioned);
         self.direction.copy_from_slice(&self.preconditioned);
-        let target = TOLERANCE * dot(&self.rhs, &self.rhs).sqrt();
+        let target = TOLERANCE * TOLERANCE * dot(&self.rhs, &self.rhs);
         let mut rz = dot(&self.residual, &self.preconditioned);
-        self.iterations = 0;
-        while dot(&self.residual, &self.residual).sqrt() > target && self.iterations < MAX_ITERATIONS {
+        let mut rr = dot(&self.residual, &self.residual);
+        while rr > target && self.iterations < MAX_ITERATIONS {
             self.iterations += 1;
-            let saved = std::mem::take(&mut self.x);
-            self.x = self.direction.clone();
-            self.apply(grid, sea, r);
-            self.x = saved;
+            apply(&self.diagonal, &self.links, &self.near, &self.direction, &mut self.product);
             let alpha = rz / dot(&self.direction, &self.product);
+            rr = 0.0;
             for k in 0..m {
                 self.x[k] += alpha * self.direction[k];
                 self.residual[k] -= alpha * self.product[k];
-                self.preconditioned[k] = self.residual[k] / self.diagonal[k];
+                rr += self.residual[k] * self.residual[k];
             }
+            precondition(&self.pivots, &self.gains, &self.near, &self.residual, &mut self.preconditioned);
             let next = dot(&self.residual, &self.preconditioned);
             let beta = next / rz;
             rz = next;
@@ -161,24 +328,132 @@ impl Marine {
                 self.direction[k] = self.preconditioned[k] + beta * self.direction[k];
             }
         }
+        self.kept = self.x.iter().sum();
+        for k in 0..m {
+            self.x[k] += z[self.cells[k] as usize];
+        }
+    }
 
-        // What crossed into the open ocean, then the new sea floor.
-        for (k, &c) in self.cells.iter().enumerate() {
-            let c = c as usize;
-            let (cx, cy) = ((c as i32) % nx, (c as i32) / nx);
-            for &(dx, dy) in &SIDES {
-                let (x, y) = (cx + dx, cy + dy);
-                if x < 0 || y < 0 || x >= nx || y >= ny {
+    /// Shrink the limiter of every cell that sent out more than it had: its
+    /// cover, its supply and what flowed into it. Cells are taken from the
+    /// highest down, so each knows what its upslope neighbours may now send
+    /// it, and a limit reaches the foot of a long slope in one sweep.
+    /// Returns the most any cell sent beyond what it had, m.
+    fn tighten(&mut self, z: &[f64], open: &[bool], supply: &[f64], cover: &[f64]) -> f64 {
+        let mut order: Vec<u32> = (0..self.cells.len() as u32).collect();
+        order.sort_unstable_by(|&a, &b| self.x[b as usize].total_cmp(&self.x[a as usize]));
+        let mut worst: f64 = 0.0;
+        for &k in &order {
+            let k = k as usize;
+            let c = self.cells[k] as usize;
+            let (mut sent, mut received) = (0.0, 0.0);
+            for s in 0..4 {
+                let base = self.base[k][s];
+                if base == 0.0 {
                     continue;
                 }
-                let j = (y * nx + x) as usize;
-                if open[j] {
-                    out += r * (self.x[k] - z[j]);
+                match self.near[k][s] {
+                    // The open ocean only takes.
+                    NONE => {
+                        let j = self.near_cell[k][s] as usize;
+                        if open[j] {
+                            sent += base * self.limiter[k] * (self.x[k] - z[j]).max(0.0);
+                        }
+                    }
+                    l => {
+                        // The link belongs to the higher cell; use its
+                        // limiter as it now stands.
+                        let l = l as usize;
+                        let drop = self.x[k] - self.x[l];
+                        if drop >= 0.0 {
+                            sent += base * self.limiter[k] * drop;
+                        } else {
+                            received -= base * self.limiter[l] * drop;
+                        }
+                    }
                 }
             }
+            let had = cover[c].max(0.0) + supply[c] + received;
+            if sent <= had * (1.0 + 1.0e-9) + 1.0e-12 {
+                continue;
+            }
+            worst = worst.max(sent - had);
+            // Once limited, the cell will sit on its rock, above where this
+            // estimate put it: it sends more down each link than it does now
+            // and receives less. Set the limiter for that, not for the
+            // estimate, or each pass undershoots the last.
+            let floor = z[c] - cover[c].max(0.0);
+            let (mut per_unit, mut received) = (0.0, 0.0);
+            for s in 0..4 {
+                let base = self.base[k][s];
+                if base == 0.0 {
+                    continue;
+                }
+                let below = match self.near[k][s] {
+                    NONE => {
+                        let j = self.near_cell[k][s] as usize;
+                        if !open[j] {
+                            continue;
+                        }
+                        z[j]
+                    }
+                    l => {
+                        let l = l as usize;
+                        if self.x[l] > floor {
+                            received += base * self.limiter[l] * (self.x[l] - floor);
+                            continue;
+                        }
+                        self.x[l]
+                    }
+                };
+                per_unit += base * (floor - below);
+            }
+            let had = cover[c].max(0.0) + supply[c] + received;
+            let fitted = if per_unit > 0.0 { had / per_unit } else { 0.0 };
+            self.limiter[k] = (self.limiter[k] * had / sent).min(fitted);
         }
-        for (k, &c) in self.cells.iter().enumerate() {
-            z[c as usize] = self.x[k];
+        worst
+    }
+
+    /// Incomplete-Cholesky pivots (zero fill-in) of the current matrix; each
+    /// unknown's earlier neighbours are its west and north ones.
+    /// Stored as reciprocals, so the sweeps multiply rather than divide.
+    fn factor(&mut self) {
+        self.pivots.clear();
+        for k in 0..self.cells.len() {
+            let mut pivot = self.diagonal[k];
+            for side in [1, 3] {
+                let l = self.near[k][side];
+                if l != NONE {
+                    let a = self.links[k][side];
+                    pivot -= a * a * self.pivots[l as usize];
+                }
+            }
+            self.pivots.push(1.0 / pivot.max(1.0e-12 * self.diagonal[k]));
+        }
+        self.gains.clear();
+        for k in 0..self.cells.len() {
+            let mut gains = [0.0; 4];
+            for s in 0..4 {
+                if self.near[k][s] != NONE {
+                    gains[s] = self.links[k][s] * self.pivots[k];
+                }
+            }
+            self.gains.push(gains);
+        }
+    }
+
+    /// Sediment carried across the links into the open ocean by the current
+    /// estimate, summed over cells, m.
+    fn flux_out(&self, z: &[f64], open: &[bool]) -> f64 {
+        let mut out = 0.0;
+        for k in 0..self.cells.len() {
+            for s in 0..4 {
+                let j = self.near_cell[k][s];
+                if j != NONE && open[j as usize] {
+                    out += self.links[k][s] * (self.x[k] - z[j as usize]);
+                }
+            }
         }
         out
     }
@@ -190,29 +465,53 @@ impl Marine {
         }
     }
 
-    /// `product = A x` over the unknowns: the diagonal, minus `r` for each
-    /// neighbouring unknown.
-    fn apply(&mut self, grid: &Grid, sea: &[bool], r: f64) {
-        let (nx, ny) = (grid.nx as i32, grid.ny as i32);
-        for (k, &c) in self.cells.iter().enumerate() {
-            let c = c as usize;
-            let (cx, cy) = ((c as i32) % nx, (c as i32) / nx);
-            let mut sum = self.diagonal[k] * self.x[k];
-            for &(dx, dy) in &SIDES {
-                let (x, y) = (cx + dx, cy + dy);
-                if x < 0 || y < 0 || x >= nx || y >= ny {
-                    continue;
-                }
-                let j = (y * nx + x) as usize;
-                if sea[j] {
-                    let l = self.index[j];
-                    if l != u32::MAX {
-                        sum -= r * self.x[l as usize];
-                    }
-                }
+}
+
+/// `out = A v` over the unknowns: the diagonal, minus each link's
+/// conductance times the neighbouring unknown.
+fn apply(diagonal: &[f64], links: &[[f64; 4]], near: &[[u32; 4]], v: &[f64], out: &mut [f64]) {
+    for k in 0..v.len() {
+        let mut sum = diagonal[k] * v[k];
+        for s in 0..4 {
+            let l = near[k][s];
+            if l != NONE {
+                sum -= links[k][s] * v[l as usize];
             }
-            self.product[k] = sum;
         }
+        out[k] = sum;
+    }
+}
+
+/// `out = M⁻¹ r` with `M = (D + L) D⁻¹ (D + U)`, the incomplete-Cholesky
+/// preconditioner, by a forward and a backward sweep. Unknowns are numbered
+/// in grid order, so a west neighbour that is an unknown is the one just
+/// before (and an east one the one just after): the sweeps carry it along
+/// rather than reading it back.
+fn precondition(pivots: &[f64], gains: &[[f64; 4]], near: &[[u32; 4]], r: &[f64], out: &mut [f64]) {
+    let m = r.len();
+    let mut previous = 0.0;
+    for k in 0..m {
+        debug_assert!(near[k][1] == NONE || near[k][1] as usize + 1 == k);
+        // The off-diagonal entries are minus the links.
+        let mut value = r[k] * pivots[k];
+        let north = near[k][3];
+        if north != NONE {
+            value += gains[k][3] * out[north as usize];
+        }
+        value += gains[k][1] * previous;
+        out[k] = value;
+        previous = value;
+    }
+    let mut next = 0.0;
+    for k in (0..m).rev() {
+        let mut value = out[k];
+        let south = near[k][2];
+        if south != NONE {
+            value += gains[k][2] * out[south as usize];
+        }
+        value += gains[k][0] * next;
+        out[k] = value;
+        next = value;
     }
 }
 
@@ -241,14 +540,16 @@ mod tests {
                 (std::f64::consts::PI * waves as f64 * x / 64.0).cos()
             };
             let mut z: Vec<f64> = (0..n).map(|i| -200.0 + 30.0 * shape(i)).collect();
-            let out = marine.step(&grid, &mut z, &sea, &open, &supply, r);
+            let plenty = vec![1.0e6; n];
+            let out = marine.step(&grid, &mut z, &sea, &open, &supply, &plenty, &vec![1.0; n], r);
             let eigen = 2.0 * (1.0 - (std::f64::consts::PI * waves as f64 / 64.0).cos());
             let factor = 1.0 / (1.0 + r * eigen);
             for i in 0..n {
                 let want = -200.0 + 30.0 * factor * shape(i);
                 assert!((z[i] - want).abs() < 1.0e-8, "{waves} waves, r {r}, cell {i}: {} vs {want}", z[i]);
             }
-            assert_eq!(out, 0.0, "nothing leaves a sea with no open ocean");
+            // Nothing leaves a sea with no open ocean (to within the solve).
+            assert!(out.abs() < 1.0e-9, "{waves} waves: {out} left a closed sea");
         }
     }
 
@@ -270,12 +571,15 @@ mod tests {
         }
         let before = z.clone();
         let mut marine = Marine::new(n);
-        let out = marine.step(&grid, &mut z, &sea, &open, &supply, 25.0);
+        let bare = vec![0.0; n];
+        let out = marine.step(&grid, &mut z, &sea, &open, &supply, &bare, &vec![1.0; n], 25.0);
 
         let gained: f64 = (0..n).filter(|&i| sea[i] && !open[i]).map(|i| z[i] - before[i]).sum();
         let supplied: f64 = supply.iter().sum();
         assert!(out > 0.0 && out < supplied);
         assert!(((gained + out) / supplied - 1.0).abs() < 1.0e-10, "gained {gained} + out {out} vs {supplied}");
+        // What the bookkeeping says left is what actually crossed the links.
+        assert!((marine.boundary_flux / out - 1.0).abs() < 1.0e-6, "{} vs {out}", marine.boundary_flux);
         for i in 0..n {
             if !sea[i] || open[i] {
                 assert_eq!(z[i], before[i], "land and open ocean keep their floor");
@@ -284,5 +588,99 @@ mod tests {
         // Spread well away from the mouths, deepest change nearest them.
         assert!(z[15 * 40 + 9] - before[15 * 40 + 9] > z[15 * 40 + 20] - before[15 * 40 + 20]);
         assert!(z[15 * 40 + 20] > before[15 * 40 + 20]);
+    }
+
+    /// Feed 150 m a step to the river mouth of each row of a strip over a
+    /// floor 400 m down, for 300 steps of 50 kyr (about 1.2 m³/yr per metre
+    /// of coast), and return the middle row and where its shore ended up.
+    fn build_delta(wave_depth: f64) -> (Vec<f64>, usize) {
+        let (w, h) = (160, 3);
+        let dx = 400.0;
+        let grid = Grid::new(w, h, dx);
+        let n = grid.len();
+        // Open ocean at the far end. The coast starts at the first column
+        // and moves out as the delta builds land.
+        let open: Vec<bool> = (0..n).map(|i| i % w == w - 1).collect();
+        let mut z: Vec<f64> = (0..n).map(|i| if i % w == 0 { 10.0 } else { -400.0 }).collect();
+        let floor = z.clone();
+        let r = 300.0 * 50_000.0 / (dx * dx);
+        let mut marine = Marine::new(n);
+        let (mut supplied, mut out) = (0.0, 0.0);
+        for _ in 0..300 {
+            // As in the model: what stands above the sea is land, and the
+            // river delivers to the first sea cell of each row.
+            let sea: Vec<bool> = (0..n).map(|i| z[i] < 0.0).collect();
+            let mut supply = vec![0.0; n];
+            for y in 0..h {
+                let mouth = (0..w).map(|x| y * w + x).find(|&i| sea[i]).unwrap();
+                supply[mouth] = 150.0;
+            }
+            let cover: Vec<f64> = (0..n).map(|i| z[i] - floor[i]).collect();
+            let mobility: Vec<f64> = z.iter().map(|&z| mobility(-z, wave_depth)).collect();
+            out += marine.step(&grid, &mut z, &sea, &open, &supply, &cover, &mobility, r);
+            supplied += supply.iter().sum::<f64>();
+            assert!(marine.rock_removed < 1.0e-6, "rock removed: {}", marine.rock_removed);
+        }
+        let gained: f64 = (0..n).filter(|&i| !open[i]).map(|i| z[i] - floor[i]).sum();
+        assert!(((gained + out) / supplied - 1.0).abs() < 1.0e-9, "conserved: {gained} + {out} vs {supplied}");
+        let row: Vec<f64> = (0..w - 1).map(|x| z[w + x]).collect();
+        let shore = row.iter().position(|&z| z < 0.0).unwrap();
+        (row, shore)
+    }
+
+    /// Sediment fed to a coast builds a clinoform when wave stirring dies
+    /// away with depth: a gentle shoreface and shelf, rolling over into a
+    /// slope that is steepest well below wave base. Spreading at the same
+    /// rate at every depth gives instead a profile steepest at the shore.
+    #[test]
+    fn a_delta_rolls_over_into_a_steeper_slope_below_wave_base() {
+        let wave_depth = 100.0;
+        let steepest = |row: &[f64], shore: usize| {
+            let slope = |x: usize| (row[x] - row[x + 1]) / 400.0;
+            let front = (shore..row.len() - 1).max_by(|&a, &b| slope(a).total_cmp(&slope(b))).unwrap();
+            (front, slope(front), slope(shore))
+        };
+        let (row, shore) = build_delta(wave_depth);
+        let (front, slope, at_shore) = steepest(&row, shore);
+        assert!(shore > 10, "the delta should build land: shore at {shore}");
+        assert!(-row[front] > 1.5 * wave_depth, "steepest at {} m: {row:?}", row[front]);
+        assert!(slope > 2.0 * at_shore, "slope {slope} vs {at_shore} at the shore: {row:?}");
+
+        let (row, shore) = build_delta(f64::INFINITY);
+        let (front, _, _) = steepest(&row, shore);
+        assert!(front <= shore + 1, "with even spreading the shore is steepest: {front} vs {shore}");
+    }
+
+    /// Marine diffusion moves sediment, not rock: a bare sloping sea floor
+    /// stays put, and a thin cover on it slides downslope without the rock
+    /// beneath being worn away (beyond a sliver the limiter leaves).
+    #[test]
+    fn bare_rock_is_not_worn_away() {
+        let grid = Grid::new(40, 10, 400.0);
+        let n = grid.len();
+        let sea = vec![true; n];
+        let open: Vec<bool> = (0..n).map(|i| i % 40 == 39).collect();
+        let floor: Vec<f64> = (0..n).map(|i| -20.0 * (i % 40) as f64).collect();
+        let supply = vec![0.0; n];
+        let mut marine = Marine::new(n);
+
+        let mut z = floor.clone();
+        let out = marine.step(&grid, &mut z, &sea, &open, &supply, &vec![0.0; n], &vec![1.0; n], 100.0);
+        assert_eq!(out, 0.0);
+        for i in 0..n {
+            assert!((z[i] - floor[i]).abs() < 1.0e-9, "bare rock moved at cell {i}");
+        }
+
+        // Five metres of sediment over the whole slope.
+        let cover = vec![5.0; n];
+        let mut z: Vec<f64> = floor.iter().map(|f| f + 5.0).collect();
+        let before = z.clone();
+        let out = marine.step(&grid, &mut z, &sea, &open, &supply, &cover, &vec![1.0; n], 100.0);
+        let change: f64 = (0..n).filter(|&i| !open[i]).map(|i| z[i] - before[i]).sum();
+        assert!(out > 0.0, "sediment should reach the open ocean");
+        assert!((change + out).abs() < 1.0e-8 * out, "conserved: change {change}, out {out}");
+        let worst = (0..n).filter(|&i| !open[i]).map(|i| floor[i] - z[i]).fold(0.0, f64::max);
+        assert!(worst < 0.5, "rock worn {worst} m below the sediment");
+        assert!(marine.rock_removed < 0.05 * 5.0 * n as f64, "rock removed: {}", marine.rock_removed);
     }
 }

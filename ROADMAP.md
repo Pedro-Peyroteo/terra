@@ -133,6 +133,69 @@ against known solutions.
   flows (4000 m³/s, 15 m thick, 2 km wide) reach about 140 km, longer than
   the map, so the plateau is built as before.
 
+- **Accuracy pass A3: rifting.** Land stretches and sinks as in McKenzie's
+  (1978) model. Each cell has a stretching factor. During rifting it sinks
+  at the rate that spreads the initial, air-loaded subsidence over the rift
+  period, and afterwards as the lithosphere cools (125 km lithosphere, 35 km
+  crust, time constant 62 Myr). Water and sediment then load the plate
+  through the existing isostasy, so the deeper water-loaded subsidence
+  emerges rather than being imposed. Normal faults are lines with a throw:
+  the hanging wall sinks, the footwall rises by a quarter of that, and both
+  fade over a few kilometres. An inland edge that sinks below sea level
+  becomes open ocean. New scenario, *flood basalt to margin* ("margin" in
+  the viewer and renderer):
+  - a Karoo-like plain 800 m up is buried by 1.2 km of basalt in 2 Myr;
+  - it rifts along its eastern side from 3 to 25 Myr, stretching to a factor
+    of 4 at the east edge, with three faults;
+  - it breaks up into ocean and erodes for the rest of 183 Myr.
+
+  Tests:
+  - the subsidence against hand-computed textbook values;
+  - uniform stretching under water reproducing the water-loaded McKenzie
+    subsidence with the model's own densities;
+  - fault offsets and their ratio;
+  - a sinking edge opening to the sea;
+  - the whole scenario at small size.
+
+  Building it exposed three faults in earlier work, all fixed:
+  - *Sea-floor spreading wore away bare rock* (A2), which at a sinking coast
+    ran away into a flood. It now moves only sediment (a cell's cover, its
+    supply and what flows into it), by limiting each cell's outflow. Each
+    limit is set for the cell resting on its rock, where it will end up, so
+    the limits settle in about five passes.
+  - *Spreading now weakens with water depth* (Kaufman et al. 1991; Rivenaes
+    1992), over a wave depth of 100 m and down to 1% far below it. A delta
+    now builds a gentle shelf that rolls over into a steeper slope below
+    wave base (tested), and deep fault scarps no longer diffuse away.
+  - *Lava left the map at inland edges*, losing 44 to 52% of the margin
+    scenario's basalt, and more on smaller maps. Those edges stand for a
+    lava field that carries on beyond them, so they now reflect lava, and
+    the scenarios keep their full piles.
+
+  The escarpment scenario is unchanged: mean elevation 1885 m at 30 Myr,
+  before and after.
+
+  The margin run (256 x 256 to 183 Myr) forms a margin but not a great
+  escarpment:
+  - the western basalt plateau survives, about 0.9 km of basalt on
+    average, with its highest ground at 1446 m;
+  - the rifted east sinks more than 4 km and is floored by a sediment
+    shelf;
+  - erosion averages only 2.5 m/Myr;
+  - the coast moves inland over time (43% of the map under the sea at
+    30 Myr, 62% at 183 Myr), as the water and sediment on the margin bend
+    the plate down.
+
+  Two missing processes would raise the land a great escarpment cuts into:
+  rift-flank uplift, which lifts a shoulder along a rift (Weissel & Karner
+  1989), and the mantle-driven uplift that lifted southern Africa's plateau
+  in the Cretaceous (Braun et al. 2014). Both are proposed as A6.
+  Speed: the margin scenario takes 89 ms a step at 256 x 256 against 59 ms
+  without offshore spreading, with the sea covering 40% of the map. That is
+  over the 30% budget: it is an implicit solve over a large sea, repeated in
+  up to five limiter passes (multigrid would help; see backlog). The other
+  scenarios have little sea and are not slowed.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -184,7 +247,9 @@ Agreed to come after the numbered slices.
       cosine sea floor; a river building a shelf that never rises above
       sea level, with rock conserved; a rising sea loading a rigid plate by
       exactly the water added; sediment counted at its own density.
-  - **A3. Rifting.**
+  - **A3. Rifting** (done). Also fixed on the way: sea-floor spreading
+    moves only sediment and weakens with depth, and inland edges reflect
+    lava (see Done).
     - *Stretching and cooling* (McKenzie 1978). Each cell has a stretching
       factor beta. During rifting the land sinks at the rate that spreads
       the initial, air-loaded subsidence over the rift period; afterwards
@@ -246,6 +311,18 @@ Agreed to come after the numbered slices.
       cross-profile (about 1 for V, toward 2 for glacial troughs); an
       overdeepened basin forming; debris leaving at the snout, with rock
       conserved; no river cutting under ice; the buzzsaw still holding.
+  - **A6. Uplift from rifting and the mantle** (proposed after A3; to
+    review before starting).
+    - *Rift-flank uplift.* Thinning unloads the lithosphere, and the plate
+      flexes up along the rift's edges (Weissel & Karner 1989), raising a
+      shoulder along the hinge. Add the flexural response to that
+      unloading.
+    - *Mantle-driven uplift.* An optional broad uplift of a set amount over
+      a set period, standing for dynamic topography: southern Africa rose
+      about a kilometre in the Late Cretaceous as it moved over the African
+      superswell (Braun et al. 2014).
+    - *Then* retune the margin scenario so that its escarpment emerges, and
+      compare it with the Drakensberg's height and retreat.
 - **Validation pass.** Load real elevation data (the Drakensberg first) and
   compare measurable statistics: slope against drainage area, the spread of
   elevations, relief, escarpment shape. Use them, and published erosion
@@ -289,11 +366,12 @@ Agreed to come after the numbered slices.
   steep a slope could get, rivers started in every cell, and the default
   vertical exaggeration was 5x (all A1). Left: flat per-vertex shading with
   no smoothing, ambient light or atmosphere.
-- Faults and lateral tectonic motion, and a sea that floods land lowered
-  below sea level: together these would let the lava plateau rift and
-  become the escarpment scenario's starting point.
+- Lateral tectonic motion: plates and fault blocks moving sideways (A3's
+  faults only move up and down).
 - Speed: spread the per-cell work over the CPU's cores, which larger maps
-  (1024 x 1024 and up) will need.
+  (1024 x 1024 and up) will need. A multigrid solver for the sea floor,
+  which costs half as much again as the rest of a step when the sea covers
+  much of the map (A3).
 - Painting uplift and rock with the mouse.
 - Recording time-lapses; saving and loading runs.
 
@@ -317,9 +395,19 @@ Agreed to come after the numbered slices.
   cells wide whatever the cell size. Viscosity, and flows breaking out
   sideways once the front stops, are not modelled; the extra lava inflates
   the flow evenly along its path.
-- The lava plateau and the escarpment are still separate scenarios. Joining
-  them needs the continent to rift, which needs faulting and a sea that can
-  flood newly lowered land (backlog).
+- Lava: inland edges reflect lava, on the assumption that the lava field
+  carries on beyond them, so as much flows in as out (A3).
+- Rifting (A3): uniform McKenzie stretching with textbook constants.
+  Cooling during rifting is ignored (thermal subsidence starts when rifting
+  ends). Stretching drives subsidence locally while the loads on top bend
+  the plate. There is no rift-flank uplift, magmatic underplating or flow
+  of the lower crust. Faults are kinematic: vertical motion only, a set
+  throw, and a set share for the footwall. As a result the margin scenario
+  shows a drowned margin beside a low basalt plateau rather than a great
+  escarpment: its plateau stands about 1 km high where Lesotho's stands
+  3 km, and nothing raises a shoulder along the rift (A6). Its map, 102 km
+  across at 256 x 256, is far narrower than a real margin and the plate
+  beneath it; use 256 or larger.
 - Rain: the theory is linear and assumes gentle terrain, so it overstates
   rain on a wall as abrupt as the escarpment. "Storm time", the fraction of
   the time rain-bearing weather prevails, is a calibration setting: the
@@ -339,10 +427,11 @@ Agreed to come after the numbered slices.
   - Escarpment at 75 Myr: rock uplift of 529 m far inland, 710 m mid-map and
     910 m near the coast, against 637 m everywhere for a rigid plate. The
     plateau tilts up toward its rim and the summit stands 114 m higher.
-  - Lava plateau at 4 Myr: the plate sinks 886 m in the north, 820 m
-    mid-map and 742 m at the thin southern margin, against 805 m everywhere.
-    The margin therefore still ends up low (137 m, against 115 m rigid); a
-    10 km plate leaves it at 333 m.
+  - Lava plateau at 4 Myr: the plate sinks 1083 m in the north, 1035 m
+    mid-map and 982 m at the southern margin, against 1034 m everywhere for
+    a rigid plate. The margin ends 582 m up (586 m rigid). Since A3 the
+    inland edge reflects lava, so the pile is fairly even: about 1.3 km in
+    the north and middle, 0.9 km at the margin.
 - The map is extended by mirror images of itself when solving for bending.
   That stands in for unknown surroundings, and is least true at a coast,
   where the real neighbour is an ocean basin collecting sediment.
@@ -350,11 +439,13 @@ Agreed to come after the numbered slices.
   and Poisson's ratio are fixed constants.
 - Dykes are real but hard to see in the lava plateau: they are the same
   colour family as the basalt they cut and are buried by later flows.
-- Offshore (A2): marine diffusion moves whatever forms the sea floor, rock
-  included, standing in for wave and current erosion; there is one
-  diffusivity for all grain sizes, no slope failure underwater, and no
-  compaction (sediment keeps its deposited density). Water loads use one
-  density for sea and lake water. Isostasy answers loads one step late.
+- Offshore (A2, A3): marine diffusion moves sediment only; bare rock is not
+  worn away, so there are no wave-cut platforms. The depth over which it
+  weakens (100 m) and what is left far below that (1%) are plausible
+  choices, not calibrations. There is one diffusivity for all grain sizes,
+  no slope failure or turbidity currents underwater, and no compaction
+  (sediment keeps its deposited density). Water loads use one density for
+  sea and lake water. Isostasy answers loads one step late.
 - Sea level and ice: a step longer than a tenth of a glacial cycle sees the
   cycle's average, not the cycle (the viewer says so). The escarpment's
   sea-level history is stylised, not a reconstruction. In the glaciated

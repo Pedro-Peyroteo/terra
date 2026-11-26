@@ -36,10 +36,11 @@ fn parse_scenario(name: &str) -> Scenario {
     match name {
         "escarpment" => Scenario::Escarpment,
         "lava" => Scenario::LavaPlateau,
+        "margin" => Scenario::BasaltToEscarpment,
         "belt" => Scenario::MountainBelt,
         "ice" => Scenario::GlaciatedRange,
         "block" => Scenario::UpliftingBlock,
-        other => panic!("unknown scenario {other:?}: use escarpment, lava, belt, ice or block"),
+        other => panic!("unknown scenario {other:?}: use escarpment, lava, margin, belt, ice or block"),
     }
 }
 
@@ -48,6 +49,7 @@ fn default_stop(scenario: Scenario) -> f64 {
     match scenario {
         Scenario::Escarpment => 150.0,
         Scenario::LavaPlateau => 40.0,
+        Scenario::BasaltToEscarpment => 183.0,
         Scenario::MountainBelt => 30.0,
         Scenario::GlaciatedRange => 10.0,
         Scenario::UpliftingBlock => 20.0,
@@ -283,6 +285,14 @@ impl Panel {
             }
             if spreading {
                 changed |= slider(ui, &mut p.marine_diffusivity, 10.0..=3000.0, true, "Offshore spreading (m2/yr)");
+                let mut deep_too = p.wave_depth.is_infinite();
+                if ui.checkbox(&mut deep_too, "Spreads as fast at any depth").changed() {
+                    p.wave_depth = if deep_too { f64::INFINITY } else { 100.0 };
+                    changed = true;
+                }
+                if !deep_too {
+                    changed |= slider(ui, &mut p.wave_depth, 10.0..=500.0, true, "Wave depth (m)");
+                }
             }
             changed |= slider(ui, &mut p.ocean_depth, 0.0..=3000.0, false, "Ocean edge depth (m)");
             changed |= slider(ui, &mut p.highstand, 0.0..=300.0, false, "Highstand (m)");

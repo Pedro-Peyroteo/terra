@@ -15,6 +15,7 @@ fn main() {
     let scenario = match args.first().map(String::as_str).unwrap_or("escarpment") {
         "escarpment" => Scenario::Escarpment,
         "lava" => Scenario::LavaPlateau,
+        "margin" => Scenario::BasaltToEscarpment,
         "belt" => Scenario::MountainBelt,
         "ice" => Scenario::GlaciatedRange,
         "block" => Scenario::UpliftingBlock,
