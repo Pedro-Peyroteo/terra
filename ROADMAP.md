@@ -122,6 +122,17 @@ against known solutions.
   recalibration; the glaciated range's drowned forelands now refill
   (about 600 km³ laid offshore in 3 Myr).
 
+- **Accuracy pass A4: lava that cools.** A flow front now stops where its
+  Graetz number falls to about 300, at a reach of effusion rate x
+  thickness / (sheet width x thermal diffusivity x 300) (Pinkerton &
+  Wilson 1994), or when its lava runs out, whichever comes first; lava
+  still arriving after the front stops inflates the flow behind it, as
+  flood-basalt sheets do (Self et al. 1996). Tested against the reach
+  formula, and a flow stopping at its cooling length with its volume
+  conserved and reaching further when erupted faster. The lava plateau's
+  flows (4000 m³/s, 15 m thick, 2 km wide) reach about 140 km, longer than
+  the map, so the plateau is built as before.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -200,7 +211,7 @@ Agreed to come after the numbered slices.
     - *Approximations to state.* Cooling during rifting is ignored (thermal
       subsidence starts when rifting ends); the driving subsidence is
       local, while the loads on top bend the plate.
-  - **A4. Lava that cools.** A flow front stops when it has cooled, where
+  - **A4. Lava that cools** (done). A flow front stops when it has cooled, where
     its Graetz number falls to about 300 (Pinkerton & Wilson 1994), which
     gives a reach of effusion rate x thickness / (width x thermal
     diffusivity x 300). Lava still erupting once the front has stopped
@@ -301,9 +312,11 @@ Agreed to come after the numbered slices.
   continent beyond) remain as a wall, since landslides do not move fixed
   cells.
 - Cliffs are smaller than a grid cell, so walls appear as steep slopes.
-- Lava flows are not cooled or slowed: a flow unit stops only when it runs
-  out of lava, so its reach is set by the volume it is given (scaled to the
-  map here). Flows are about three cells wide whatever the cell size.
+- Lava (A4): a flow's cooling reach uses a sheet width and an effusion
+  rate that are settings, and the model still draws each flow about three
+  cells wide whatever the cell size. Viscosity, and flows breaking out
+  sideways once the front stops, are not modelled; the extra lava inflates
+  the flow evenly along its path.
 - The lava plateau and the escarpment are still separate scenarios. Joining
   them needs the continent to rift, which needs faulting and a sea that can
   flood newly lowered land (backlog).

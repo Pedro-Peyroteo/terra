@@ -323,11 +323,13 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         fissure(0.36, 0.50, 0.30, 0.80),
         fissure(0.86, 0.10, 0.82, 0.40),
     ];
-    // Enough lava to bury the map 1200 m deep on average. Flood basalt flows
-    // are thin sheets that travel hundreds of kilometres: here 15 m thick,
-    // about three cells wide, with enough lava to run the length of the map,
-    // so they reach its low ground and fill it from there. Whatever is still
-    // flowing at the map's edge carries on beyond it.
+    // Enough lava to bury the map 1200 m deep on average. Flood-basalt flows
+    // are sheets tens of metres thick that travel a hundred kilometres or
+    // more: here 15 m thick and 2 km wide, erupted at 4000 m³/s (the order
+    // estimated for Columbia River flows; Thordarson & Self 1998), which
+    // cools to a stop after about 140 km. Each unit carries enough lava to
+    // cover the length of the map about three cells wide; whatever is
+    // still flowing at the map's edge carries on beyond it.
     let cell_area = grid.dx * grid.dx;
     let (start, end) = (0.5e6, 3.5e6);
     let volume = 1200.0 * n as f64 * cell_area;
@@ -340,6 +342,7 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         volume / (end - start),
         15.0,
         3.0 * ny as f64 * 15.0 * cell_area,
+        (4000.0, 2000.0),
         seed,
     ));
     model

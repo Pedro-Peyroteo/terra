@@ -655,6 +655,7 @@ impl Model {
                     cy * nx + cx,
                     episode.flow_volume,
                     episode.flow_thickness,
+                    episode.reach(),
                 );
                 episode.erupted += episode.flow_volume;
                 episode.lost += lost;
