@@ -1,6 +1,7 @@
 //! Checks of the numerics against results that are known in closed form.
 
 use terra_core::flood::FloodLaw;
+use terra_core::sea;
 use terra_core::flow::{Flow, Routing};
 use terra_core::model::diffuse;
 use terra_core::{noise, Dyke, Grid, Material, Model, Params, Scenario, Stratigraphy, A0};
@@ -184,19 +185,25 @@ fn scenarios_run_and_stay_finite() {
 /// later, as uniform rock uplift.
 #[test]
 fn isostatic_rebound_tracks_mean_erosion() {
-    let mut model = Scenario::Escarpment.build(64, 64, 5);
+    // Uniform rock of crustal density and nothing deposited, so the load
+    // removed is the rock eroded, less any water gained in lakes.
+    let mut model = block(40, 1.0, 0.0);
     model.params.isostasy = 0.8;
     model.params.elastic_thickness = f64::INFINITY;
     let land: Vec<usize> = (0..model.grid.len()).filter(|&i| !model.base_level[i]).collect();
+    let mean = |v: &dyn Fn(usize) -> f64| land.iter().map(|&i| v(i)).sum::<f64>() / land.len() as f64;
     let mut expected = 0.0;
     for _ in 0..100 {
         // Uplift applied in this step was set by the previous step's erosion.
-        expected += model.rebound_rate * model.params.dt;
+        expected += (model.rebound_rate + model.params.uplift_rate) * model.params.dt;
+        let water_before = mean(&|i| model.water[i]);
         model.step();
-        let mean: f64 = land.iter().map(|&i| model.erosion_rate[i]).sum::<f64>() / land.len() as f64;
-        assert!((model.rebound_rate - 0.8 * mean.max(0.0)).abs() < 1.0e-15);
+        let eroded = mean(&|i| model.erosion_rate[i]);
+        let flooded = (mean(&|i| model.water[i]) - water_before) / model.params.dt;
+        let unloading = eroded - flooded * sea::WATER_DENSITY / 2700.0;
+        assert!((model.rebound_rate - 0.8 * unloading).abs() < 1.0e-9 * unloading.abs().max(1.0e-12));
     }
-    assert!(expected > 10.0, "the test should see real rebound, got {expected} m");
+    assert!(expected > 2.0, "the test should see real rebound, got {expected} m");
     for &i in &[land[0], land[land.len() / 2], land[land.len() - 1]] {
         assert!((model.rock_uplift[i] - expected).abs() < 1.0e-6 * expected);
     }
@@ -349,8 +356,11 @@ fn inland_outlets_float_and_wear_down_while_the_sea_stays_put() {
     for _ in 0..100 {
         expected += (model.rebound_rate - 4.0e-6) * model.params.dt;
         model.step();
+        // The open ocean sits at sea level unless the plate has carried its
+        // floor lower.
+        let floor = model.ocean_floor[coast];
+        assert_eq!(model.z[coast], floor.min(model.stats().sea_level));
     }
-    assert_eq!(model.z[coast], model.stats().sea_level, "the coast follows the sea");
     assert!((model.z[inland] - expected).abs() < 1.0e-9);
     assert!((model.z[inland] - start).abs() > 1.0, "the outlet should have moved");
 }
@@ -691,12 +701,23 @@ fn the_plate_sinks_under_the_weight_of_lava() {
     model.params.inland_lowering = 0.0;
     model.params.isostasy = 0.8;
     model.params.elastic_thickness = f64::INFINITY;
-    let mut loaded = 0.0;
-    let mut last = 0.0;
+    // One density for every rock, so that feeder dykes cutting the lava do
+    // not change its weight.
+    let density = 2900.0;
+    for material in &mut model.strat.materials {
+        material.density = density;
+    }
+    let land: Vec<usize> = (0..model.grid.len()).filter(|&i| !model.base_level[i]).collect();
+    let mean_water = |m: &Model| land.iter().map(|&i| m.water[i]).sum::<f64>() / land.len() as f64;
+    // Each step's load is felt in the next step. Lava fills and empties
+    // lakes as it goes, and their water weighs on the plate too.
+    let (mut loaded, mut last) = (0.0, 0.0);
     for _ in 0..100 {
+        let water_before = mean_water(&model);
         model.step();
-        loaded += last; // each step's load is felt in the next step
-        last = model.lava_added;
+        loaded += last;
+        last = model.lava_added * density / 2700.0
+            + (mean_water(&model) - water_before) * sea::WATER_DENSITY / 2700.0;
     }
     assert!(loaded > 100.0, "the test should see real loading, got {loaded} m");
     let cell = model.grid.idx(30, 30);
@@ -772,14 +793,14 @@ fn a_bending_plate_lifts_the_eroding_margin_most() {
     assert!(inland > 0.0 && coastal > 0.0);
     assert!(coastal > 1.5 * inland, "coastal {coastal:e} vs inland {inland:e}");
 
-    // Bending redistributes the response; it does not add to it.
-    let land: Vec<usize> = (0..model.grid.len()).filter(|&i| !model.base_level[i]).collect();
-    let eroded = land.iter().map(|&i| model.erosion_rate[i]).sum::<f64>() / land.len() as f64;
+    // Bending redistributes the response; it does not add to it: on
+    // average the plate moves as a rigid one would under the same load.
+    let unloaded = model.unloading.iter().sum::<f64>() / model.grid.len() as f64;
+    let rigid = model.params.isostasy * unloaded;
     assert!(
-        (model.rebound_rate / (model.params.isostasy * eroded) - 1.0).abs() < 2.0e-2,
-        "mean response {:e} vs rigid {:e}",
-        model.rebound_rate,
-        model.params.isostasy * eroded
+        (model.rebound_rate / rigid - 1.0).abs() < 2.0e-2,
+        "mean response {:e} vs rigid {rigid:e}",
+        model.rebound_rate
     );
 }
 
@@ -1011,6 +1032,7 @@ fn a_rising_sea_floods_the_coast_and_rivers_end_at_the_shore() {
     model.params.orographic = false;
     model.params.highstand = 0.0;
     model.params.cycle_sea_fall = 0.0;
+    model.params.marine_diffusivity = 300.0;
     for _ in 0..40 {
         model.step();
     }
@@ -1022,6 +1044,7 @@ fn a_rising_sea_floods_the_coast_and_rivers_end_at_the_shore() {
 
     let cell_area = model.grid.dx * model.grid.dx;
     let mut filled_somewhere = false;
+    let mut filled_offshore = false;
     for _ in 0..20 {
         let before = model.z.clone();
         let was_sea = model.sea.clone();
@@ -1033,13 +1056,14 @@ fn a_rising_sea_floods_the_coast_and_rivers_end_at_the_shore() {
         assert!((lost / exported - 1.0).abs() < 1.0e-9, "land lost {lost}, the sea received {exported}");
         for i in 0..before.len() {
             if was_sea[i] && model.sea[i] && !model.base_level[i] {
-                // Flooded land does not erode; sediment can only fill it, and
-                // never above the sea surface. (Once filled to sea level a
-                // cell is land again, and rivers may build it higher.)
-                assert!(model.z[i] >= before[i], "a flooded cell was eroded");
-                assert!(model.z[i] <= 250.0 + 1.0e-9, "a flooded cell was filled above the sea");
+                // Flooded land is shaped only by the sea: diffusion fills its
+                // lows and wears its highs down, and what it lays down is
+                // sediment.
                 let filled = model.z[i] - before[i];
                 if filled > 0.0 {
+                    if !touches_land(&model, i) {
+                        filled_offshore = true;
+                    }
                     filled_somewhere = true;
                     let top = model.cover.beds(i).last().unwrap();
                     assert_eq!(top.material, model.strat.sediment);
@@ -1051,6 +1075,18 @@ fn a_rising_sea_floods_the_coast_and_rivers_end_at_the_shore() {
         }
     }
     assert!(filled_somewhere, "rivers should be building deltas into the flooded land");
+    assert!(filled_offshore, "sediment should spread offshore, away from the shore");
+}
+
+fn touches_land(model: &Model, i: usize) -> bool {
+    let n = model.grid.nx as i64;
+    let (x, y) = ((i as i64) % n, (i as i64) / n);
+    (-1..=1).any(|dy| {
+        (-1..=1).any(|dx| {
+            let (u, v) = (x + dx, y + dy);
+            u >= 0 && v >= 0 && u < n && v < model.grid.ny as i64 && !model.sea[(v * n + u) as usize]
+        })
+    })
 }
 
 fn touches_sea(model: &Model, i: usize) -> bool {
@@ -1376,4 +1412,61 @@ fn landslides_hold_hillslopes_near_the_threshold_angle() {
     assert!(mean_free > mean, "{mean_free} vs {mean}");
     assert!(max < 1.2 * critical, "with landslides the steepest hillslope is {max}");
     assert!(near > 0.4, "most hillslopes should sit near the threshold: {near}");
+}
+
+
+/// Water weighs on the plate: when the sea rises over flooded land, a rigid
+/// plate sinks by the compensation factor times the water added, counted as
+/// crust (1030 / 2700 of it).
+#[test]
+fn a_rising_sea_loads_the_plate() {
+    let grid = Grid::new(30, 30, 1000.0);
+    let n = grid.len();
+    // Low land 20 m below the sea, open ocean all round.
+    let z = vec![-20.0; n];
+    let base: Vec<bool> = (0..n).map(|i| {
+        let (x, y) = (i % 30, i / 30);
+        x == 0 || y == 0 || x == 29 || y == 29
+    }).collect();
+    let params = Params {
+        k_scale: 0.0,
+        diffusivity: 0.0,
+        isostasy: 0.8,
+        sea_level: 0.0,
+        ..Params::default()
+    };
+    let mut model = Model::new(grid, z, base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
+    model.step();
+    assert!(model.rebound_rate.abs() < 1.0e-12, "nothing has changed yet");
+    model.params.sea_level = 50.0;
+    model.step();
+    let dt = model.params.dt;
+    let expected = -0.8 * 50.0 * sea::WATER_DENSITY / 2700.0 / dt;
+    assert!((model.rebound_rate / expected - 1.0).abs() < 1.0e-12, "{} vs {expected}", model.rebound_rate);
+}
+
+/// Sediment is lighter than the rock it came from, so moving rock downhill
+/// as sediment lightens the column: a rigid plate rises by the compensation
+/// factor times the mass lost, counted as crust.
+#[test]
+fn sediment_is_counted_at_its_own_density() {
+    let grid = Grid::new(48, 8, 100.0);
+    let n = grid.len();
+    let z: Vec<f64> = (0..n).map(|i| if i % 48 < 24 { 300.0 } else { 100.0 }).collect();
+    let params = Params {
+        k_scale: 0.0,
+        diffusivity: 0.05,
+        dt: 10_000.0,
+        isostasy: 0.8,
+        ..Params::default()
+    };
+    let strat = Stratigraphy::uniform(1.0e-3);
+    let sediment = strat.materials[strat.sediment as usize].density;
+    assert!(sediment < 2700.0);
+    let mut model = Model::new(grid, z, vec![false; n], vec![0.0; n], strat, params);
+    model.step();
+    let moved: f64 = (0..n).map(|i| model.cover.total(i)).sum::<f64>() / n as f64;
+    assert!(moved > 0.1, "creep should have moved real material: {moved} m on average");
+    let lightened = moved * (2700.0 - sediment) / 2700.0 / model.params.dt;
+    assert!((model.rebound_rate / (0.8 * lightened) - 1.0).abs() < 1.0e-9);
 }

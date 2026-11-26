@@ -99,6 +99,22 @@ const CRITICAL_SLOPE: f64 = 0.65;
 const TEXTURE_STRENGTH: f64 = 0.5;
 const TEXTURE_SCALE: f64 = 3000.0;
 
+/// Marine diffusivity, m²/yr, mid-range of the values used for shelf and
+/// slope building (of order 10² to 10³; Kaufman et al. 1991; Yuan et al.
+/// 2019).
+const MARINE_DIFFUSIVITY: f64 = 300.0;
+
+/// Bulk densities, kg/m³: typical values for each rock type (as tabulated,
+/// for example, by Telford et al. 1990), rounded.
+mod density {
+    pub const SANDSTONE: f64 = 2350.0;
+    pub const MUDSTONE: f64 = 2400.0;
+    pub const QUARTZITE: f64 = 2600.0;
+    pub const CRYSTALLINE: f64 = 2700.0;
+    pub const BASALT: f64 = 2900.0;
+    pub const DOLERITE: f64 = 2950.0;
+}
+
 fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -168,12 +184,20 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
     // landslides the ridges between gorges never came down, and the old
     // values had been tuned to make up for it. Halved, the wall retreats as
     // fast as before.
-    let strat = Stratigraphy::stack(&[
+    let mut strat = Stratigraphy::stack(&[
         ("Flood basalt", 1300.0, 0.075e-3, color::BASALT),
         ("Massive sandstone", 1150.0, 0.05e-3, color::CAVE_SANDSTONE),
         ("Red mudstone", 800.0, 0.3e-3, color::RED_BEDS),
         ("Mudstone and sandstone", 0.0, 0.175e-3, color::MUDSTONE),
     ]);
+    for (name, density) in [
+        ("Flood basalt", density::BASALT),
+        ("Massive sandstone", density::SANDSTONE),
+        ("Red mudstone", density::MUDSTONE),
+        ("Mudstone and sandstone", density::MUDSTONE),
+    ] {
+        strat.set_density(name, density);
+    }
 
     let params = Params {
         dt: 50_000.0,
@@ -212,6 +236,8 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         texture_strength: TEXTURE_STRENGTH,
         texture_scale: TEXTURE_SCALE,
         texture_seed: seed,
+        // Sediment offshore (accuracy pass A2).
+        marine_diffusivity: MARINE_DIFFUSIVITY,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
@@ -245,10 +271,10 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
     // The plain's own rocks, top down, with a sill of dolerite intruded into
     // the mudstones. Erodibilities are plausible relative values.
     let materials = vec![
-        Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE),
-        Material::new("Red mudstone", 0.3e-3, color::RED_BEDS),
-        Material::new("Dolerite", 0.04e-3, color::DOLERITE),
-        Material::new("Mudstone and sandstone", 0.175e-3, color::MUDSTONE),
+        Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE).with_density(density::SANDSTONE),
+        Material::new("Red mudstone", 0.3e-3, color::RED_BEDS).with_density(density::MUDSTONE),
+        Material::new("Dolerite", 0.04e-3, color::DOLERITE).with_density(density::DOLERITE),
+        Material::new("Mudstone and sandstone", 0.175e-3, color::MUDSTONE).with_density(density::MUDSTONE),
     ];
     let layers = vec![
         Layer { material: 0, base: 600.0 },
@@ -258,7 +284,9 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         Layer { material: 3, base: 0.0 },
     ];
     let mut strat = Stratigraphy::new(materials, layers);
-    let lava = strat.add_material(Material::new("Flood basalt", 0.075e-3, color::BASALT));
+    let lava = strat.add_material(
+        Material::new("Flood basalt", 0.075e-3, color::BASALT).with_density(density::BASALT),
+    );
 
     let params = Params {
         dt: 25_000.0,
@@ -276,6 +304,8 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
         texture_strength: TEXTURE_STRENGTH,
         texture_scale: TEXTURE_SCALE,
         texture_seed: seed,
+        // Sediment offshore (accuracy pass A2).
+        marine_diffusivity: MARINE_DIFFUSIVITY,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![0.0; n], strat, params);
@@ -344,9 +374,9 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
 
     // Alternating beds dipping north over a crystalline core.
     let materials = vec![
-        Material::new("Quartzite", 2.0e-3, color::HARD),
-        Material::new("Shale", 8.0e-3, color::SOFT),
-        Material::new("Crystalline core", 3.0e-3, color::CORE),
+        Material::new("Quartzite", 2.0e-3, color::HARD).with_density(density::QUARTZITE),
+        Material::new("Shale", 8.0e-3, color::SOFT).with_density(density::MUDSTONE),
+        Material::new("Crystalline core", 3.0e-3, color::CORE).with_density(density::CRYSTALLINE),
     ];
     // Thick enough, and tilted enough, that beds are still being exhumed on
     // the flanks after the core is exposed along the axis.
@@ -375,6 +405,8 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
         texture_strength: TEXTURE_STRENGTH,
         texture_scale: TEXTURE_SCALE,
         texture_seed: seed,
+        // Sediment offshore (accuracy pass A2).
+        marine_diffusivity: MARINE_DIFFUSIVITY,
         ..Params::default()
     };
     Model::new(grid, z, base, uplift, strat, params)

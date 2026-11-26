@@ -16,6 +16,9 @@
 //! the cycle's mean, and only steps much shorter than the cycle resolve it.
 
 use crate::flow::NEIGHBOURS;
+
+/// Density of sea water, kg/m³ (lake water is counted the same).
+pub const WATER_DENSITY: f64 = 1030.0;
 use crate::Grid;
 use std::f64::consts::TAU;
 

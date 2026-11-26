@@ -276,6 +276,15 @@ impl Panel {
         });
         egui::CollapsingHeader::new("Sea level and ice").id_salt("sea-ice").show(ui, |ui| {
             changed |= slider(ui, &mut p.sea_level, -200.0..=300.0, false, "Sea level (m)");
+            let mut spreading = p.marine_diffusivity > 0.0;
+            if ui.checkbox(&mut spreading, "Sediment spreads offshore").changed() {
+                p.marine_diffusivity = if spreading { 300.0 } else { 0.0 };
+                changed = true;
+            }
+            if spreading {
+                changed |= slider(ui, &mut p.marine_diffusivity, 10.0..=3000.0, true, "Offshore spreading (m2/yr)");
+            }
+            changed |= slider(ui, &mut p.ocean_depth, 0.0..=3000.0, false, "Ocean edge depth (m)");
             changed |= slider(ui, &mut p.highstand, 0.0..=300.0, false, "Highstand (m)");
             if p.highstand > 0.0 {
                 let mut peak = p.highstand_time / 1.0e6;
@@ -392,6 +401,11 @@ impl Panel {
             ui.label("Sea level");
             ui.label(format!("{:+.0} m, {:.1} % of the map", s.sea_level, s.sea_fraction * 100.0));
             ui.end_row();
+            if s.marine_deposition > 0.0 {
+                ui.label("Offshore deposits");
+                ui.label(format!("{:.2} km3/Myr", s.marine_deposition * 1.0e-3));
+                ui.end_row();
+            }
             if self.params.glaciers {
                 ui.label("Ice");
                 ui.label(format!(

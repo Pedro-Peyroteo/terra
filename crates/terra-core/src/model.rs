@@ -7,9 +7,10 @@ use crate::flow::{Flow, Routing};
 use crate::glacier;
 use crate::hillslope::{self, Landslides};
 use crate::lava::Volcanism;
+use crate::marine::Marine;
 use crate::maths;
 use crate::sea;
-use crate::strat::{Cover, Dyke, Stratigraphy};
+use crate::strat::{Cover, Dyke, Stratigraphy, CRUST_DENSITY};
 use crate::{Grid, A0};
 
 /// The starting sea level, m, which the sea-level settings are measured
@@ -148,6 +149,14 @@ pub struct Params {
     pub texture_strength: f64,
     pub texture_scale: f64,
     pub texture_seed: u64,
+
+    /// Marine diffusivity, m²/yr: how fast sediment that reaches the sea
+    /// spreads over the sea floor (see [`crate::marine`]). 0 leaves it where
+    /// it arrives.
+    pub marine_diffusivity: f64,
+    /// Deepest the open ocean's floor may sit below sea level at the map's
+    /// ocean edge, m. 0 puts the ocean edge at sea level.
+    pub ocean_depth: f64,
 }
 
 impl Default for Params {
@@ -194,6 +203,8 @@ impl Default for Params {
             texture_strength: 0.0,
             texture_scale: 3000.0,
             texture_seed: 1,
+            marine_diffusivity: 0.0,
+            ocean_depth: 0.0,
         }
     }
 }
@@ -237,6 +248,8 @@ pub struct Stats {
     pub max_ice: f64,
     /// Mean rate at which landslides lowered the land in the last step, m/yr.
     pub landslide_rate: f64,
+    /// Sediment laid down on the sea floor in the last step, m³/yr.
+    pub marine_deposition: f64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -246,7 +259,7 @@ enum NodeKind {
     /// Under standing water.
     Lake,
     /// Under the sea: rivers end here, at the sea surface, and their
-    /// sediment settles until the water is filled to sea level.
+    /// sediment is handed to the sea floor (see `Model::marine`).
     Sea,
     River,
 }
@@ -361,8 +374,17 @@ pub struct Model {
     pub ice: Vec<f64>,
     /// Ice flux leaving each cell in the last step, m³/yr.
     pub ice_flux: Vec<f64>,
+    /// Load taken off each cell in the last step, as a thickness of crust
+    /// per year (negative where load was added). The plate answers this.
+    pub unloading: Vec<f64>,
     /// Multiplier on erodibility at each cell from the rock's texture.
     pub texture: Vec<f64>,
+    /// Floor of each open-ocean cell as the plate moves it, m. The cell sits
+    /// at the lower of this and the deepest the ocean edge may be.
+    pub ocean_floor: Vec<f64>,
+    /// Depth of sea or lake water over each cell at the end of the last
+    /// step, m.
+    pub water: Vec<f64>,
 
     /// For each cell, the material of the dyke cutting it, or `NO_INTRUSION`.
     intrusion: Vec<u8>,
@@ -372,8 +394,6 @@ pub struct Model {
     fixed: Vec<bool>,
     /// The surface water flows over: the land, and the sea's surface.
     surface: Vec<f64>,
-    /// Rate of sea-level change over the last step, m/yr.
-    sea_rise: f64,
     /// Rock eroded by ice at each cell in the last step, m.
     glacial: Vec<f64>,
     /// Rock brought down by landslides at each cell in the last step, m.
@@ -381,13 +401,27 @@ pub struct Model {
     landslides: Landslides,
     /// The settings `texture` was made with.
     texture_for: (f64, f64, u64),
+    marine: Marine,
+    /// Sediment reaching each sea cell from the rivers in the last step, m.
+    marine_supply: Vec<f64>,
+    /// Sediment leaving the map in the last step, m³/yr, and laid down on the
+    /// sea floor, m³/yr.
+    sediment_export: f64,
+    marine_deposited: f64,
+    /// Each column at the start of the step, for isostasy: elevation, the
+    /// bedrock surface in the rock frame and its density, the mass of its
+    /// beds, and its water and ice.
+    z_start: Vec<f64>,
+    bedrock_start: Vec<f64>,
+    density_start: Vec<f64>,
+    beds_start: Vec<f64>,
+    water_start: Vec<f64>,
+    ice_start: Vec<f64>,
     flood_stack: Vec<u32>,
     orography: Orography,
     flexure: Flexure,
     /// The river erosion law for the current flood settings.
     law: FloodLaw,
-    /// Rate at which rock was removed from each cell in the last step, m/yr.
-    unloading: Vec<f64>,
     /// Surface after uplift, before this step's erosion.
     scratch: Vec<f64>,
     before_creep: Vec<f64>,
@@ -420,6 +454,7 @@ impl Model {
         assert_eq!(base_level.len(), n);
         assert_eq!(uplift_pattern.len(), n);
         let ocean: Vec<bool> = (0..n).map(|i| base_level[i] && z[i] <= SEA_LEVEL).collect();
+        let ocean_floor = z.clone();
         let mut model = Self {
             grid,
             params,
@@ -450,13 +485,24 @@ impl Model {
             ice: vec![0.0; n],
             fixed: vec![false; n],
             surface: vec![0.0; n],
-            sea_rise: 0.0,
             ice_flux: vec![0.0; n],
             glacial: vec![0.0; n],
             slid: vec![0.0; n],
             landslides: Landslides::new(n),
             texture: vec![1.0; n],
             texture_for: (0.0, 0.0, 0),
+            ocean_floor,
+            water: vec![0.0; n],
+            marine: Marine::new(n),
+            marine_supply: vec![0.0; n],
+            sediment_export: 0.0,
+            marine_deposited: 0.0,
+            z_start: vec![0.0; n],
+            bedrock_start: vec![0.0; n],
+            density_start: vec![0.0; n],
+            beds_start: vec![0.0; n],
+            water_start: vec![0.0; n],
+            ice_start: vec![0.0; n],
             flood_stack: Vec::new(),
             law: FloodLaw::none(),
             orography: Orography::new(&grid),
@@ -474,7 +520,7 @@ impl Model {
         model.update_climate(0.0, model.params.dt);
         for i in 0..n {
             if model.ocean[i] {
-                model.z[i] = model.sea_level;
+                model.z[i] = model.ocean_floor[i].min(model.sea_level - model.params.ocean_depth);
             }
         }
         model.flood();
@@ -483,7 +529,29 @@ impl Model {
         }
         model.update_surface();
         model.route();
+        for i in 0..n {
+            model.water[i] = model.water_depth(i);
+        }
         model
+    }
+
+    /// Depth of sea or lake water over cell `i` now, m.
+    fn water_depth(&self, i: usize) -> f64 {
+        if self.sea[i] {
+            (self.sea_level - self.z[i]).max(0.0)
+        } else if self.flow.lake[i] {
+            (self.flow.filled[i] - self.z[i]).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Density of the bedrock at the bedrock surface of cell `i`, kg/m³.
+    fn bedrock_density(&self, i: usize) -> f64 {
+        let Grid { nx, dx, .. } = self.grid;
+        let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
+        let material = self.strat.unit_below(self.bedrock_height(i), x, y, self.intrusion_at(i)).0;
+        self.strat.materials[material as usize].density
     }
 
     /// Remake the rock texture if its settings have changed.
@@ -690,9 +758,18 @@ impl Model {
         let n_cells = self.grid.len();
 
         // This step's sea level and snowline.
-        let previous_sea = self.sea_level;
         self.update_climate(self.time, dt);
-        self.sea_rise = (self.sea_level - previous_sea) / dt;
+
+        // Each column as the step begins, so that isostasy can respond to
+        // the change in its mass.
+        for i in 0..n_cells {
+            self.z_start[i] = self.z[i];
+            self.bedrock_start[i] = self.bedrock_height(i);
+            self.density_start[i] = self.bedrock_density(i);
+            self.beds_start[i] = self.cover.mass(i, &self.strat.materials);
+        }
+        self.water_start.copy_from_slice(&self.water);
+        self.ice_start.copy_from_slice(&self.ice);
 
         // Rock uplift. The rock frame rises everywhere; base-level cells
         // follow the sea or the land beyond the map, and rock rising through
@@ -703,7 +780,8 @@ impl Model {
             if !self.base_level[i] {
                 self.z[i] += du;
             } else if self.ocean[i] {
-                self.z[i] = self.sea_level;
+                self.ocean_floor[i] += du;
+                self.z[i] = self.ocean_floor[i].min(self.sea_level - self.params.ocean_depth);
             } else {
                 self.z[i] += self.outlet_rise(i) * dt;
             }
@@ -725,7 +803,10 @@ impl Model {
 
         self.route();
         self.glaciers(dt);
-        self.rivers(dt);
+        let exported = self.rivers(dt);
+        let offshore = self.marine(dt);
+        let cell_area = self.grid.dx * self.grid.dx;
+        self.sediment_export = (exported + offshore) * cell_area / dt;
         self.before_creep.copy_from_slice(&self.z);
         diffuse(
             &self.grid,
@@ -746,21 +827,28 @@ impl Model {
             }
         }
 
-        // The plate rises as erosion unloads it and sinks under the weight of
-        // new lava. It responds to what happens on the land itself, not to
-        // the rock carried out through the fixed boundary cells.
+        // The plate answers the change in each column's mass: rock eroded,
+        // beds laid down (lava among them), water and ice. Loads are counted
+        // as thicknesses of crust. It responds to what happens on the map
+        // itself, not to the rock carried out through the boundary cells.
         let (mut total, mut land) = (0.0, 0usize);
         for i in 0..n_cells {
+            let water = self.water_depth(i);
             self.erosion_rate[i] = if self.base_level[i] {
-                // Rock rising faster than the outlet itself is removed there.
-                self.uplift_at(i) - self.outlet_rise(i)
+                // Rock rising faster than the cell itself is removed there.
+                self.uplift_at(i) - (self.z[i] - self.z_start[i]) / dt
             } else {
-                let rate = (self.scratch[i] - self.z[i]) / dt;
-                self.unloading[i] = rate - self.lava_gain[i] / dt;
+                let mass_change = self.density_start[i]
+                    * (self.bedrock_height(i) - self.bedrock_start[i])
+                    + (self.cover.mass(i, &self.strat.materials) - self.beds_start[i])
+                    + sea::WATER_DENSITY * (water - self.water_start[i])
+                    + glacier::ICE_DENSITY * (self.ice[i] - self.ice_start[i]);
+                self.unloading[i] = -mass_change / (CRUST_DENSITY * dt);
                 total += self.unloading[i];
                 land += 1;
-                rate
+                (self.scratch[i] - self.z[i]) / dt
             };
+            self.water[i] = water;
         }
         // The land beyond the map is taken to be, on average, like the map.
         let mean = total / land.max(1) as f64;
@@ -785,17 +873,44 @@ impl Model {
         self.time += dt;
     }
 
-    /// Rate at which a base-level cell's elevation changes, m/yr. The ocean
-    /// follows sea level. An inland outlet stands for the continental
-    /// interior beyond the map: it floats on the same plate, so it rises
-    /// with rebound, and it wears down at the prescribed interior rate.
+    /// Rate at which an inland base-level cell's elevation changes, m/yr.
+    /// It stands for the continental interior beyond the map: it floats on
+    /// the same plate, so it rises with rebound, and it wears down at the
+    /// prescribed interior rate.
     #[inline]
     fn outlet_rise(&self, i: usize) -> f64 {
-        if self.ocean[i] {
-            self.sea_rise
-        } else {
-            self.rebound[i] - self.params.inland_lowering
+        self.rebound[i] - self.params.inland_lowering
+    }
+
+    /// Spread the sediment that reached the sea over the sea floor (see
+    /// [`crate::marine`]), and record what it laid down. Returns the
+    /// thickness, summed over cells, that reached the open ocean.
+    fn marine(&mut self, dt: f64) -> f64 {
+        let r = self.params.marine_diffusivity * dt / (self.grid.dx * self.grid.dx);
+        self.before_creep.copy_from_slice(&self.z);
+        let out = self.marine.step(
+            &self.grid,
+            &mut self.z,
+            &self.sea,
+            &self.ocean,
+            &self.marine_supply,
+            r,
+        );
+        let mut deposited = 0.0;
+        for i in 0..self.z.len() {
+            if !self.sea[i] || self.ocean[i] {
+                continue;
+            }
+            let change = self.z[i] - self.before_creep[i];
+            if change > 0.0 {
+                self.cover.deposit(i, self.strat.sediment, change);
+                deposited += change;
+            } else if change < 0.0 {
+                self.cover.erode(i, -change);
+            }
         }
+        self.marine_deposited = deposited * self.grid.dx * self.grid.dx / dt;
+        out
     }
 
     /// Glaciers for this step: balance ice flux, thickness, and erosion by
@@ -888,7 +1003,11 @@ impl Model {
     /// from the headwaters downstream), so the two sweeps are repeated until
     /// the surface stops changing. With `G = 0` one sweep is exact and
     /// sediment leaves the model as soon as it is eroded.
-    fn rivers(&mut self, dt: f64) {
+    ///
+    /// Returns the thickness of sediment, summed over cells, that left the
+    /// map through outlets other than the sea; what reaches the sea is left
+    /// in `marine_supply`.
+    fn rivers(&mut self, dt: f64) -> f64 {
         let Params { m, n, k_scale, deposition, channel_area, .. } = self.params;
         let Params { erosion_threshold, flood_variability, discharge_exponent, .. } = self.params;
         if !self.law.matches(erosion_threshold, flood_variability, discharge_exponent) {
@@ -1038,7 +1157,10 @@ impl Model {
             }
         }
         // Record the outcome in the columns: net deposition becomes a bed of
-        // sediment, net erosion comes off the top.
+        // sediment, net erosion comes off the top. Sediment arriving at the
+        // sea is handed on; at any other outlet it leaves the map.
+        let mut exported = 0.0;
+        self.marine_supply.fill(0.0);
         for k in 0..count {
             let i = self.flow.stack[k] as usize;
             let node = self.nodes[k];
@@ -1047,6 +1169,11 @@ impl Model {
             self.inflow[i] = node.inflow;
             self.sediment_flux[i] =
                 (node.inflow + node.source + lowering).max(0.0) * cell_area / dt;
+            match node.kind {
+                NodeKind::Sea => self.marine_supply[i] = (node.inflow + node.source).max(0.0),
+                NodeKind::Fixed => exported += (node.inflow + node.source).max(0.0),
+                _ => {}
+            }
             if self.base_level[i] {
                 continue;
             }
@@ -1056,6 +1183,7 @@ impl Model {
                 self.cover.erode(i, lowering);
             }
         }
+        exported
     }
 
     /// New surface for the cell at place `k` in the drainage order, given the
@@ -1066,11 +1194,10 @@ impl Model {
         let node = self.nodes[k];
         let arriving = node.inflow.max(0.0);
         match node.kind {
-            NodeKind::Fixed => None,
-            // Standing water, a lake or the sea: no incision, and arriving
-            // sediment settles until the water is filled to its surface. A
-            // sea cell filled to sea level becomes land, so deltas build out.
-            NodeKind::Lake | NodeKind::Sea => Some(node.top + arriving.min(node.cap)),
+            NodeKind::Fixed | NodeKind::Sea => None,
+            // A lake: no incision, and arriving sediment settles until the
+            // lake is full.
+            NodeKind::Lake => Some(node.top + arriving.min(node.cap)),
             // Yuan et al.'s update, rearranged: deposition raises the level
             // the river starts cutting from and slows the cut.
             NodeKind::River => {
@@ -1198,9 +1325,6 @@ impl Model {
             s.mean_erosion_rate += self.erosion_rate[i] / n;
             lakes += self.flow.lake[i] as usize;
             s.mean_cover += self.cover.total(i) / n;
-            if self.flow.outlet[i] {
-                s.sediment_export += self.sediment_flux[i];
-            }
         }
         s.lake_fraction = lakes as f64 / n;
         s.solver_passes = self.solver_passes;
@@ -1216,6 +1340,8 @@ impl Model {
         s.ice_fraction = self.ice.iter().filter(|&&h| h > 0.0).count() as f64 / n;
         s.max_ice = self.ice.iter().copied().fold(0.0, f64::max);
         s.landslide_rate = self.slid.iter().sum::<f64>() / n / self.params.dt;
+        s.marine_deposition = self.marine_deposited;
+        s.sediment_export = self.sediment_export;
         s.erupting = self.lava_added > 0.0;
         s
     }

@@ -30,6 +30,7 @@ pub mod flow;
 pub mod glacier;
 pub mod hillslope;
 pub mod lava;
+pub mod marine;
 mod maths;
 pub mod model;
 pub mod noise;

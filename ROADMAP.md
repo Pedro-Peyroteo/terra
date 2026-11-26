@@ -108,6 +108,20 @@ against known solutions.
   the parallel grain is largely gone. Default vertical exaggeration dropped
   from 5x to 1.5x, which was much of the spiky look. No slower per step.
 
+- **Accuracy pass A2: sediment offshore and loads.** Sediment reaching the
+  sea spreads over the sea floor by marine diffusion (300 m²/yr), stepped
+  implicitly and solved by conjugate gradients; the open ocean's floor now
+  moves with the plate instead of following sea level. Every material has
+  a bulk density, and isostasy answers the change in each column's mass:
+  rock, beds (lava included), sea and lake water, and ice. Tested against
+  the exact decay of a cosine sea floor, exact conservation between sea
+  floor and open ocean, rock conserved with sediment spreading offshore, a
+  rising sea loading the plate by exactly the water added, and sediment
+  counted at its own density. The escarpment is unchanged to within a few
+  metres (wall 27.3 km from the coast at 30 Myr, as in A1), so no
+  recalibration; the glaciated range's drowned forelands now refill
+  (about 600 km³ laid offshore in 3 Myr).
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -133,7 +147,7 @@ Agreed to come after the numbered slices.
     densities change its isostatic uplift, and recalibrate only if they
     move materially; no part should slow a default step by more than
     about 30% without a reason.
-  - **A2. Sediment offshore and loads.**
+  - **A2. Sediment offshore and loads** (done).
     - *Offshore deposition.* Sediment reaching flooded land no longer
       fills the first sea cell it meets. It spreads over the sea floor by
       marine diffusion, the standard model for shelf and slope building
@@ -323,9 +337,11 @@ Agreed to come after the numbered slices.
   and Poisson's ratio are fixed constants.
 - Dykes are real but hard to see in the lava plateau: they are the same
   colour family as the basalt they cut and are buried by later flows.
-- Sediment that reaches the open sea beyond the map, or an inland map edge,
-  leaves the model. Within the map it fills flooded land up to sea level,
-  building deltas, but never settles below sea level.
+- Offshore (A2): marine diffusion moves whatever forms the sea floor, rock
+  included, standing in for wave and current erosion; there is one
+  diffusivity for all grain sizes, no slope failure underwater, and no
+  compaction (sediment keeps its deposited density). Water loads use one
+  density for sea and lake water. Isostasy answers loads one step late.
 - Sea level and ice: a step longer than a tenth of a glacial cycle sees the
   cycle's average, not the cycle (the viewer says so). The escarpment's
   sea-level history is stylised, not a reconstruction. In the glaciated

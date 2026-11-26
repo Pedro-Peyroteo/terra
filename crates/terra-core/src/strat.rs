@@ -6,19 +6,34 @@
 //! it. On top of the bedrock sits the cover: a stack of beds laid down during
 //! the run (sediment now, lava later), stored per cell.
 
+/// Bulk density of average continental crust, kg/m³. Loads on the plate are
+/// counted as thicknesses of crust of this density.
+pub const CRUST_DENSITY: f64 = 2700.0;
+/// Bulk density of deposited sediment, kg/m³: partly compacted, with water
+/// in its pores.
+pub const SEDIMENT_DENSITY: f64 = 2100.0;
+
 /// A kind of rock or sediment.
 #[derive(Clone, Debug)]
 pub struct Material {
     pub name: String,
     /// Erodibility in m/yr (see [`crate::A0`] for the normalisation).
     pub erodibility: f64,
+    /// Bulk density, kg/m³.
+    pub density: f64,
     /// Display colour, linear RGB.
     pub color: [f32; 3],
 }
 
 impl Material {
+    /// A material with the density of average crust; see [`Material::with_density`].
     pub fn new(name: &str, erodibility: f64, color: [f32; 3]) -> Self {
-        Self { name: name.to_string(), erodibility, color }
+        Self { name: name.to_string(), erodibility, density: CRUST_DENSITY, color }
+    }
+
+    pub fn with_density(mut self, density: f64) -> Self {
+        self.density = density;
+        self
     }
 }
 
@@ -96,7 +111,9 @@ impl Stratigraphy {
         );
         let weakest = materials.iter().map(|m| m.erodibility).fold(0.0, f64::max);
         let sediment = materials.len() as u8;
-        materials.push(Material::new("Sediment", 2.0 * weakest, SEDIMENT_COLOR));
+        materials.push(
+            Material::new("Sediment", 2.0 * weakest, SEDIMENT_COLOR).with_density(SEDIMENT_DENSITY),
+        );
         Self { materials, layers, dip: (0.0, 0.0), sediment, dykes: Vec::new() }
     }
 
@@ -142,6 +159,12 @@ impl Stratigraphy {
         } else {
             self.layers[layer].base + self.dip.0 * x + self.dip.1 * y
         }
+    }
+
+    /// Set the density of the material called `name`.
+    pub fn set_density(&mut self, name: &str, density: f64) {
+        let material = self.materials.iter_mut().find(|m| m.name == name);
+        material.unwrap_or_else(|| panic!("no material called {name:?}")).density = density;
     }
 
     /// Add a material and return its index.
@@ -225,6 +248,11 @@ impl Cover {
             Some(top) if top.material == material => top.thickness += thickness,
             _ => self.beds[i].push(Bed { material, thickness }),
         }
+    }
+
+    /// Mass of the beds on cell `i` per unit area, kg/m².
+    pub fn mass(&self, i: usize, materials: &[Material]) -> f64 {
+        self.beds[i].iter().map(|b| materials[b.material as usize].density * b.thickness).sum()
     }
 
     /// Turn everything deposited on cell `i` into `material`, as when a dyke
