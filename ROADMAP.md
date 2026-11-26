@@ -124,25 +124,103 @@ Agreed to come after the numbered slices.
     varies from place to place within each material. Together these set
     valley spacing, remove the grain of parallel valleys, and should account
     for much of the sharp, spiky look.
-  - **A2. Sediment offshore and loads.** Deposition below sea level,
-    building shelves and slopes (today sediment only fills flooded land up
-    to sea level, as deltas); different densities for rock, lava and
-    sediment; the weight of sea water and of ice on the plate.
-  - **A3. Rifting.** Faults, and the slow sinking of a rifted margin as it
-    cools, so the lava plateau can break up and become the escarpment's
-    starting point instead of the two being separate scenarios. The sea
-    already floods low land (slice 6c); what is missing is land that sinks
-    below it. Without it, the escarpment's coast rises with isostatic
-    rebound faster than its highstand rises, and the highstand never floods
-    it.
-  - **A4. Lava that cools.** Flow reach set by cooling and effusion rate
-    rather than by a volume chosen to suit the map.
-  - **A5. Glaciers.** Mass balance taken on the ice surface rather than the
-    bed; ice that flows by its surface slope and spreads across a valley
-    (today it follows one flow path one cell wide, so troughs are not
-    U-shaped and cannot be overdeepened below their outlet); erodibility
-    that depends on the rock; moraines; rivers that stop cutting under thick
-    ice.
+  - *Plan review* (done before starting). Changes from the first draft:
+    A4 moves ahead of A3, because A3's scenario erupts flood basalt and
+    should be built once, with cooling lava; A4's reach uses a physical
+    sheet width rather than the drawn one; the shelf may build slightly
+    above sea level rather than being clipped, so rock is conserved; after
+    A2, check the escarpment's retreat and heights against A1, because
+    densities change its isostatic uplift, and recalibrate only if they
+    move materially; no part should slow a default step by more than
+    about 30% without a reason.
+  - **A2. Sediment offshore and loads.**
+    - *Offshore deposition.* Sediment reaching flooded land no longer
+      fills the first sea cell it meets. It spreads over the sea floor by
+      marine diffusion, the standard model for shelf and slope building
+      (Kaufman et al. 1991; Yuan et al. 2019), with a diffusivity of a few
+      hundred m²/yr. The diffusivity is far too large for explicit steps,
+      so the step is implicit, solved by conjugate gradients over the sea
+      cells. Land cells are no-flux walls; the open-ocean edge takes what
+      reaches it. Where supply is heavy a cell can build slightly above sea
+      level, as a delta top does, and becomes land, so coasts build out;
+      nothing is clipped, so rock stays conserved.
+    - *The open ocean's floor.* Ocean edge cells keep a floor that moves
+      with the plate, sitting at the lower of that floor and sea level, so
+      a rising sea deepens the water over them instead of lifting them.
+    - *Densities.* Each material has a bulk density (sediment about 2100,
+      sandstone 2450, mudstone 2550, crust 2700, basalt 2900 kg/m³).
+      Isostasy responds to the change in mass of each column, not its
+      thickness: rock removed, beds added (lava included, replacing today's
+      separate lava term), sea and lake water (1030 kg/m³) and ice
+      (917 kg/m³). All loads are counted as crust-equivalent thickness, so
+      the isostasy setting keeps its meaning (2700/3300, about 0.82, for
+      crust over mantle).
+    - *Tests.* The implicit marine step against the exact decay of a
+      cosine sea floor; a river building a shelf that never rises above
+      sea level, with rock conserved; a rising sea loading a rigid plate by
+      exactly the water added; sediment counted at its own density.
+  - **A3. Rifting.**
+    - *Stretching and cooling* (McKenzie 1978). Each cell has a stretching
+      factor beta. During rifting the land sinks at the rate that spreads
+      the initial, air-loaded subsidence over the rift period; afterwards
+      it sinks as the lithosphere cools, with the textbook constants
+      (lithosphere 125 km, crust 35 km, time constant about 63 Myr). Water
+      and sediment then load the plate through the existing isostasy, so
+      the water-loaded subsidence of the textbook should emerge rather
+      than be imposed.
+    - *Faults.* Normal faults given as lines on the map with a total throw
+      and an active period. The hanging wall sinks and the footwall rises
+      by a fraction of that, both fading with distance from the fault
+      (a kinematic stand-in for flexural fault-block models).
+    - *A coast that opens.* An inland map edge that sinks below sea level
+      becomes open ocean, and the sea floods in from it.
+    - *Scenario: flood basalt to escarpment.* A Karoo-like plain is buried
+      by flood basalt, rifts along its eastern side, breaks up into ocean,
+      and is left to erode for the rest of 183 Myr. The escarpment's start
+      then emerges instead of being drawn.
+    - *Tests.* Subsidence factors against hand-computed textbook values;
+      uniform stretching on a strengthless plate under water reproducing
+      the water-loaded McKenzie subsidence (computed with the model's own
+      densities); fault offsets and their ratio; an edge opening to the
+      sea.
+    - *Approximations to state.* Cooling during rifting is ignored (thermal
+      subsidence starts when rifting ends); the driving subsidence is
+      local, while the loads on top bend the plate.
+  - **A4. Lava that cools.** A flow front stops when it has cooled, where
+    its Graetz number falls to about 300 (Pinkerton & Wilson 1994), which
+    gives a reach of effusion rate x thickness / (width x thermal
+    diffusivity x 300). Lava still erupting once the front has stopped
+    thickens the flow behind it, as flood-basalt sheets inflate (Self et
+    al. 1996). Flows stop at whichever comes first, cooling or running out
+    of lava. The width in the formula is a physical sheet width, a
+    setting, not the three cells the model draws a flow across, so reach
+    does not depend on the grid. *Tests:* the reach formula; a long flow
+    stopping at its cooling length and conserving its volume; faster
+    eruptions reaching further.
+  - **A5. Glaciers on a smooth ice surface.**
+    - *Ice surface.* The ice flux is worked out on a coarser grid (a
+      quarter of the resolution), along the ice surface rather than the
+      bed, with mass balance taken at the ice surface of the last step.
+      The coarse thickness comes from Glen's law as now.
+    - *Ice in valleys.* On the model grid the ice surface is that smooth
+      coarse surface, and thickness is surface minus bed, so ice is
+      thickest over valley floors. Within each coarse cell the surface's
+      level is set so the fine cells together carry the coarse flux,
+      which also stops a gorge from running away by deepening itself.
+    - *Erosion.* Sliding speed follows the shallow-ice scaling, so erosion
+      grows with thickness to the fourth power, concentrating on valley
+      floors (U-shaped troughs, Harbor 1992). It is driven by the ice
+      surface's slope, not the bed's, so beds can be overdeepened below
+      their outlet. Glacial erodibility scales with each rock's relative
+      erodibility.
+    - *Debris and rivers.* Rock the ice removes travels to the glacier's
+      snout and is released there to the rivers, building outwash. Rivers
+      do not cut beneath ice.
+    - *Tests.* Fine cells carrying the coarse flux; a V-shaped valley
+      becoming U-shaped under ice, measured by the exponent of its
+      cross-profile (about 1 for V, toward 2 for glacial troughs); an
+      overdeepened basin forming; debris leaving at the snout, with rock
+      conserved; no river cutting under ice; the buzzsaw still holding.
 - **Validation pass.** Load real elevation data (the Drakensberg first) and
   compare measurable statistics: slope against drainage area, the spread of
   elevations, relief, escarpment shape. Use them, and published erosion
