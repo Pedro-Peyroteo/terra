@@ -343,6 +343,55 @@ against known solutions.
   midlands to the sea. In the data the escarpment stands about 180 km from
   the coast at that latitude.
 
+- **Validation pass V3: measuring terrain.** `terra-validate` now measures
+  real terrain and model output with one code path (`src/measure.rs`), and
+  a `measure` command runs it on a Drakensberg swath or a scenario. The
+  measures:
+  - the spreads of elevation, slope and local relief (within 5 km);
+  - channel concavity and normalised steepness from slope against drainage
+    area, routed by the model's own flow code (Wobus et al. 2006);
+  - drainage density and hillslope length;
+  - the escarpment read row by row (crest, the plateau behind it, the land
+    15 to 35 km in front, the face's steepest 10 km fall, the distance to
+    the coast), so that one running at an angle to the map is not smeared,
+    with the land split into plateau, escarpment and lowland by each row's
+    own crest.
+
+  Tested on terrain with known answers: a plane's slope and relief; a
+  landscape built to obey Flint's law with a concavity of 0.45, which the
+  fit gives back; an escarpment running at an angle; a model's sea counted
+  at sea level, as the real data give it.
+
+  The real Drakensberg (south swath, from 29.3°S; the north swath is
+  close): crest 3.1 km, plateau behind it 2.4 km, land 15 to 35 km in
+  front 1.8 km, the face falling 0.10 over its steepest 10 km, the coast
+  195 km away. The plateau's median slope is 0.165 and its median local
+  relief 880 m; the lowland's 0.077 and 560 m. Drainage density and
+  hillslope length come out nearly the same everywhere, set mostly by the
+  channel threshold at this resolution, so they will carry little weight.
+
+  First look at the model (V4 does this properly):
+
+  | | Escarpment, 30 Myr | Margin, 122 Myr | Drakensberg |
+  |---|---|---|---|
+  | crest | 2.59 km | 3.51 km | 3.08 km |
+  | plateau behind | 2.38 km | 3.41 km | 2.43 km |
+  | land 15 to 35 km in front | 0.47 km | 1.21 km | 1.83 km |
+  | face over 10 km | 0.18 | 0.20 | 0.10 |
+  | coast in front | 35 km | 55 km | 195 km |
+  | plateau: median slope | 0.020 | 0.134 | 0.165 |
+  | plateau: median relief | 196 m | 451 m | 878 m |
+  | lowland: median slope | 0.29 | 0.46 | 0.08 |
+
+  The margin's plateau is cut by valleys much as the real one is, while
+  the escarpment scenario's is still nearly smooth at 30 Myr. The clearest
+  mismatch is the lowland: the model's is steep, dissected land near the
+  landslide threshold (median slope 0.29 and 0.46), where the real
+  KwaZulu-Natal midlands are broad and gentle (0.08). The model's
+  escarpment face is also steeper. At 122 Myr the margin's escarpment
+  stands only 16 km from the map's west edge, so its plateau zone is
+  small.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -501,8 +550,8 @@ Agreed to come after the numbered slices.
     reader there turns the GeoTIFF tiles into a grid at the model's cell
     size (400 m for the escarpment scenarios), laying each row out at its
     own latitude so distances are true along rows and columns.
-  - **V3. Measuring terrain.** One code path for real terrain and model
-    output, so they are measured alike:
+  - **V3. Measuring terrain** (done). One code path for real terrain and
+    model output, so they are measured alike:
     - the spread of elevations (hypsometry);
     - the spread of slopes;
     - local relief, highest less lowest within 5 km;

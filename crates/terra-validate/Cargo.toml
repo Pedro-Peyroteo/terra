@@ -7,3 +7,6 @@ description = "Comparing the model with real terrain: reading elevation data and
 [dependencies]
 # Pure-Rust TIFF decoding, for the Copernicus elevation tiles.
 tiff = "0.9.1"
+# The model itself: its flow routing measures real terrain as it measures
+# the model's maps.
+terra-core = { path = "../terra-core" }

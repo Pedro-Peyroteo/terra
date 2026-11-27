@@ -33,3 +33,17 @@ reserved.
 The Copernicus DEM is a surface model: it includes trees and buildings,
 which in this region add at most a few metres, far below the model's
 400 m cells.
+
+## Measuring
+
+`measure` runs the same measures on real terrain or a model run, zone by
+zone across the escarpment (plateau, escarpment, lowland):
+
+```text
+cargo run --release -p terra-validate --bin measure -- drakensberg [north|south]
+cargo run --release -p terra-validate --bin measure -- model <escarpment|margin> <size> <Myr> [seed]
+```
+
+The Drakensberg swaths run 360 km east from 28°E, 60 km from north to
+south (from 28.7°S or 29.3°S), at the model's 400 m cells. What is measured
+and how is described in `src/measure.rs`.

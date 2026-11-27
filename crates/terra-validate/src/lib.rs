@@ -2,3 +2,5 @@
 //! elevation data and measuring landscapes, real and modelled, alike.
 
 pub mod dem;
+
+pub mod measure;
