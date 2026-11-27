@@ -479,18 +479,51 @@ Agreed to come after the numbered slices.
         as observed at rifted margins; much more would mean the load is
         overstated.
       - Thermal subsidence stays local (an approximation to state).
-- **Validation pass** (next).
-  - Start by fixing the single-cell sediment spikes of the glaciated range,
-    which would spoil its statistics (V1, done).
-  - Load real elevation data (the Drakensberg first) and compare
-    measurable statistics: slope against drainage area, the spread of
-    elevations, relief, escarpment shape.
-  - Use them, and published erosion rates, to calibrate the settings that
-    are currently plausible guesses: rock resistances, the erosion
-    threshold and flood variability, the rain model's storm time, the
-    snowline and glacial erodibility, and so the rate the escarpment
-    retreats at.
-  - Needs data downloaded, which will be asked about first.
+- **Validation pass** (in progress). Compare the model with real terrain,
+  the Drakensberg first, and calibrate the settings that are guesses.
+  - **V1. No more sediment spikes** (done), which would have spoiled the
+    statistics.
+  - **V2. Reading real terrain.** The Copernicus DEM at 90 m (GLO-90, free
+    with attribution), eight 1° tiles from 28 to 32°E and 30 to 28°S: the
+    Lesotho highlands, the escarpment and the KwaZulu-Natal coast, about
+    37 MB. Kept out of git in `data/`, with its source and attribution
+    noted. A small reader turns the GeoTIFF tiles into a grid at the
+    model's cell size (400 m for the escarpment scenarios), on a local flat
+    projection, which is accurate to well under 1% over this region.
+  - **V3. Measuring terrain.** One code path for real terrain and model
+    output, so they are measured alike:
+    - the spread of elevations (hypsometry);
+    - the spread of slopes;
+    - local relief, highest less lowest within 5 km;
+    - channel steepness and concavity, fitting slope = k_s A^-theta over
+      channel cells, routed by the model's own flow code;
+    - valley spacing;
+    - a swath profile across the escarpment (mean, highest and lowest
+      elevation against distance from the coast), giving the escarpment's
+      height, steepness and distance inland.
+  - **V4. Comparing.** The escarpment and margin scenarios against the
+    Drakensberg swath, zone by zone (plateau, escarpment, lowland), and
+    against published denudation and retreat rates from cosmogenic
+    nuclides and thermochronology, to be looked up and cited then.
+  - **V5. Calibrating.** Adjust the guessed settings (rock resistances,
+    the erosion threshold and flood variability, the rain model's storm
+    time) within plausible ranges to fit, using few settings and checking
+    against a second swath that was not used for the fit. Record what fits
+    and what still does not.
+  - **V6 (later).** The same for the glaciated range, against a glaciated
+    landscape (Norway or Patagonia), which needs another download.
+  - *Review.*
+    - The real escarpment is about 200 km from the coast; the scenario
+      maps are 102 km. Compare zone by zone and shape against shape, not
+      the whole map.
+    - The real landscape had 180 Myr of history the scenarios simplify
+      (later uplift pulses, climate changes), so calibrated settings are
+      effective values for this model, not measurements. Say so.
+    - The Copernicus DEM is a surface model (it includes trees and
+      buildings), a few metres at most here, far below the cell size.
+    - Steepness and concavity depend on how flow is routed and on the cell
+      size, which is why both sides are measured with the same code at the
+      same resolution.
 - **Speed pass** (after validation).
   - A multigrid solver for the sea floor, which costs half as much again
     as the rest of a step when the sea covers much of the map (A3).
