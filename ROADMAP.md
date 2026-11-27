@@ -460,21 +460,27 @@ Agreed to come after the numbered slices.
         as observed at rifted margins; much more would mean the load is
         overstated.
       - Thermal subsidence stays local (an approximation to state).
-- **Speed pass** (next). The sea-floor solve, which costs half as much
-  again as the rest of a step when the sea covers much of the map (A3),
-  wants a multigrid solver. The glacier step (A5) and the river sweeps
-  would gain from spreading their per-cell work over the CPU's cores.
-  Together these are what bigger maps (1024 x 1024 and up) need; with the
-  map's size chosen apart from its resolution (feature pass) they let the
-  margin scenario hold its whole 183 Myr, which a 102 km map cannot
-  (A6).
-- **Validation pass.** Load real elevation data (the Drakensberg first) and
-  compare measurable statistics: slope against drainage area, the spread of
-  elevations, relief, escarpment shape. Use them, and published erosion
-  rates, to calibrate the settings that are currently plausible guesses:
-  rock resistances, the erosion threshold and flood variability, the rain
-  model's storm time, and the snowline and glacial erodibility. Needs data
-  downloaded, which will be asked about first.
+- **Validation pass** (next).
+  - Start by fixing the single-cell sediment spikes of the glaciated range
+    (see known limitations), which would spoil its statistics.
+  - Load real elevation data (the Drakensberg first) and compare
+    measurable statistics: slope against drainage area, the spread of
+    elevations, relief, escarpment shape.
+  - Use them, and published erosion rates, to calibrate the settings that
+    are currently plausible guesses: rock resistances, the erosion
+    threshold and flood variability, the rain model's storm time, the
+    snowline and glacial erodibility, and so the rate the escarpment
+    retreats at.
+  - Needs data downloaded, which will be asked about first.
+- **Speed pass** (after validation).
+  - A multigrid solver for the sea floor, which costs half as much again
+    as the rest of a step when the sea covers much of the map (A3).
+  - Spreading the glacier step's (A5) and the river sweeps' per-cell work
+    over the CPU's cores.
+  - Together these are what bigger maps (1024 x 1024 and up) need. With
+    the map's size chosen apart from its resolution (feature pass) they
+    let the margin scenario hold its whole 183 Myr, which a 102 km map
+    cannot (A6).
 - **Scenarios pass.** More starting points, each with its settings taken
   from published values (uplift rates, rock types, climate) and cited in
   the scenario. Candidates, some needing accuracy-pass work first:
@@ -512,6 +518,20 @@ Agreed to come after the numbered slices.
   - A view of thin surface deposits (currently hidden below 5 m).
   - The snowline drawn on the terrain, and an ice-thickness colour view.
   - The terrain polishing described in the backlog.
+  - Lakes drawn as water. The viewer has no notion of lakes: it draws
+    cells with large drainage areas as rivers, and the drainage across a
+    flat lake surface runs in straight lines to its outlet, so lakes show
+    as fans of blue streaks (reported on the lava plateau, where 39% of the
+    cells drawn as rivers at 0.95 Myr lie in lakes).
+  - A natural-colour view: what the eye would see. Vegetation where rain
+    allows, greener where wetter and sparser on steep or high ground; bare
+    rock on cliffs; snow and ice above the snowline; water in lakes and the
+    sea; sand on beaches and deltas. (The elevation view's green-to-white
+    tint reads like this but is only height.)
+  - Lava you can see, to discuss when we get here. Some options: flows
+    glowing while they erupt and darkening as they cool over a few steps;
+    lava coloured by age, so each eruption's sheet stands out; and a cut
+    through the ground showing the dykes and sills that fed it.
   - Seeing tectonics on their own. The plate-motion view shows each cell's
     vertical motion now, tectonic and isostatic together. Add views of what
     has built up since the start: rock uplift split into its tectonic part
@@ -544,6 +564,13 @@ Agreed to come after the numbered slices.
   troughs in strong rock keep steep walls (A5).
 - A limit on how much sediment a river can lay on one cell in one step
   (single-cell spikes in the glaciated range; see known limitations).
+  Reported from the viewer: sharp spikes standing out of the flat
+  forelands. Planned for the start of the validation pass.
+- Lakes filling in streaks. Water and sediment cross a lake along the
+  routing's straight paths over its flat surface, so a lake's floor fills
+  along those lines instead of from its inlets outward as a delta. Seen
+  on the lava plateau, where lava dams many valleys (lakes cover 18% of the
+  map at 0.95 Myr).
 - Painting uplift and rock with the mouse.
 - Recording time-lapses; saving and loading runs.
 
