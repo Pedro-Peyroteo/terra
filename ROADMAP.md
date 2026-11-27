@@ -322,7 +322,7 @@ All numbered slices are done; what remains is in the later passes below.
 
 Agreed to come after the numbered slices.
 
-- **Accuracy pass** (in progress). Things the model gets wrong or leaves out
+- **Accuracy pass** (done: A1 to A6). Things the model gets wrong or leaves out
   that change its results, in the order they will be done:
   - **A1. Hillslopes and rock texture** (done). Rivers begin only where enough
     water gathers (a channel-head threshold), with hillslope processes above
@@ -460,6 +460,14 @@ Agreed to come after the numbered slices.
         as observed at rifted margins; much more would mean the load is
         overstated.
       - Thermal subsidence stays local (an approximation to state).
+- **Speed pass** (next). The sea-floor solve, which costs half as much
+  again as the rest of a step when the sea covers much of the map (A3),
+  wants a multigrid solver. The glacier step (A5) and the river sweeps
+  would gain from spreading their per-cell work over the CPU's cores.
+  Together these are what bigger maps (1024 x 1024 and up) need; with the
+  map's size chosen apart from its resolution (feature pass) they let the
+  margin scenario hold its whole 183 Myr, which a 102 km map cannot
+  (A6).
 - **Validation pass.** Load real elevation data (the Drakensberg first) and
   compare measurable statistics: slope against drainage area, the spread of
   elevations, relief, escarpment shape. Use them, and published erosion
@@ -480,17 +488,14 @@ Agreed to come after the numbered slices.
 - **Feature pass: customisable starting conditions.** Choose the starting
   surface, rock layers, map edges, fissures and timings in the viewer rather
   than only picking a built-in scenario. Also choose the map's size and its
-  resolution separately: today a scenario fixes the cell size, so the grid
-  setting changes how much land is simulated rather than how finely. Making
+  resolution separately, so maps can be bigger: today a scenario fixes the
+  cell size, so the grid setting changes how much land is simulated rather
+  than how finely. The margin scenario is the first to run out of room
+  (its escarpment reaches the map's edge by about 150 Myr; A6). Making
   it change resolution needs a check that results hold up as cells shrink,
   because several things are tied to the cell (rivers begin in every cell,
   lava flows are about three cells wide, a wall narrower than a cell cannot
   be resolved).
-- **Speed pass** (agreed for after A6). The sea-floor solve, which costs
-  half as much again as the rest of a step when the sea covers much of the
-  map (A3), wants a multigrid solver. The glacier step (A5) and the river
-  sweeps would gain from spreading their per-cell work over the CPU's
-  cores, which larger maps (1024 x 1024 and up) will need anyway.
 - **Climate pass.** Let a global temperature drive the climate instead of
   setting each piece separately, so a warmer world melts its glaciers
   faster:
@@ -507,6 +512,14 @@ Agreed to come after the numbered slices.
   - A view of thin surface deposits (currently hidden below 5 m).
   - The snowline drawn on the terrain, and an ice-thickness colour view.
   - The terrain polishing described in the backlog.
+  - Seeing tectonics on their own. The plate-motion view shows each cell's
+    vertical motion now, tectonic and isostatic together. Add views of what
+    has built up since the start: rock uplift split into its tectonic part
+    (the uplift pattern, rifting, faults, the mantle) and the plate's
+    isostatic answer, and the rock worn away. Surface uplift is rock uplift
+    less what was worn away (England & Molnar 1990), so the three show what
+    tectonics did and what erosion undid. Also a switch that pauses the
+    surface processes, so the land moves by tectonics alone.
   - A way to get close: fly freely over the terrain, or walk it in third
     person at human scale, so its size can be felt as well as seen (the
     idea comes from city builders that let you walk your own town). It
