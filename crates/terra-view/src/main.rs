@@ -251,6 +251,14 @@ impl Panel {
         let mut inland = p.inland_lowering * 1.0e6;
         changed |= slider(ui, &mut inland, 0.0..=20.0, false, "Interior lowering (m/Myr)");
         p.inland_lowering = inland / 1.0e6;
+        changed |= slider(ui, &mut p.dynamic_uplift, -2000.0..=3000.0, false, "Mantle uplift (m)");
+        if p.dynamic_uplift != 0.0 {
+            let (mut from, mut to) = (p.dynamic_start / 1.0e6, p.dynamic_end / 1.0e6);
+            changed |= slider(ui, &mut from, 0.0..=300.0, false, "Mantle uplift from (Myr)");
+            changed |= slider(ui, &mut to, 0.0..=300.0, false, "Mantle uplift to (Myr)");
+            p.dynamic_start = from * 1.0e6;
+            p.dynamic_end = to.max(from + 0.1) * 1.0e6;
+        }
         changed |= slider(ui, &mut p.diffusivity, 0.001..=1.0, true, "Hillslope creep (m2/yr)");
         changed |= slider(ui, &mut p.m, 0.3..=0.7, false, "Area exponent m");
         changed |= slider(ui, &mut p.n, 0.7..=2.0, false, "Slope exponent n");

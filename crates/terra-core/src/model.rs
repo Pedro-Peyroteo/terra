@@ -168,6 +168,13 @@ pub struct Params {
     /// Deepest the open ocean's floor may sit below sea level at the map's
     /// ocean edge, m. 0 puts the ocean edge at sea level.
     pub ocean_depth: f64,
+    /// Uplift driven by the mantle (dynamic topography), m, spread evenly
+    /// over the years from `dynamic_start` to `dynamic_end` and the same
+    /// everywhere on the map, sea floor included. It is held up by the
+    /// mantle's flow, not by any load, so isostasy does not answer it.
+    pub dynamic_uplift: f64,
+    pub dynamic_start: f64,
+    pub dynamic_end: f64,
 }
 
 impl Default for Params {
@@ -217,6 +224,9 @@ impl Default for Params {
             marine_diffusivity: 0.0,
             wave_depth: f64::INFINITY,
             ocean_depth: 0.0,
+            dynamic_uplift: 0.0,
+            dynamic_start: 0.0,
+            dynamic_end: 0.0,
         }
     }
 }
@@ -375,6 +385,9 @@ pub struct Model {
     /// Vertical velocity of the rock from rifting at each cell over the last
     /// step, m/yr (negative is sinking).
     pub tectonic: Vec<f64>,
+    /// Rate at which a necking rift's columns push back up, m/yr (see
+    /// [`crate::rift`]); the plate answers it by bending.
+    pub necking: Vec<f64>,
     /// Long-term mean precipitation at each cell, m/yr.
     pub precipitation: Vec<f64>,
     /// The air during rain-bearing weather.
@@ -516,6 +529,7 @@ impl Model {
             volcanism: None,
             rift: None,
             tectonic: vec![0.0; n],
+            necking: vec![0.0; n],
             precipitation: vec![REFERENCE_PRECIPITATION; n],
             air: Atmosphere::default(),
             lava_added: 0.0,
@@ -828,9 +842,24 @@ impl Model {
 
         // This step's sea level and snowline, and the rift's motion.
         self.update_climate(self.time, dt);
+        // The plate can push a necking rift back up only if it bends.
+        let flexural = self.params.isostasy > 0.0
+            && self.params.elastic_thickness.is_finite();
         match &self.rift {
-            Some(rift) => rift.rates(self.time, dt, &mut self.tectonic),
-            None => self.tectonic.fill(0.0),
+            Some(rift) => rift.rates(self.time, dt, flexural, &mut self.tectonic, &mut self.necking),
+            None => {
+                self.tectonic.fill(0.0);
+                self.necking.fill(0.0);
+            }
+        }
+        // Uplift driven by the mantle, the same everywhere on the map.
+        let Params { dynamic_uplift, dynamic_start, dynamic_end, .. } = self.params;
+        if dynamic_uplift != 0.0 && dynamic_end > dynamic_start {
+            let overlap = ((self.time + dt).min(dynamic_end) - self.time.max(dynamic_start)).max(0.0);
+            let rate = dynamic_uplift / (dynamic_end - dynamic_start) * overlap / dt;
+            for value in &mut self.tectonic {
+                *value += rate;
+            }
         }
 
         // Each column as the step begins, so that isostasy can respond to
@@ -931,6 +960,14 @@ impl Model {
             }
         }
         let factor = self.params.isostasy.clamp(0.0, 1.0);
+        // A necking rift's columns push back up (see `crate::rift`): a load
+        // taken off, scaled so that where the plate cannot spread it the
+        // push exactly cancels the extra pull.
+        if factor > 0.0 {
+            for i in 0..n_cells {
+                self.unloading[i] += self.necking[i] / factor;
+            }
+        }
         let te = self.params.elastic_thickness;
         if te.is_infinite() || factor == 0.0 {
             self.rebound.fill(factor * mean);

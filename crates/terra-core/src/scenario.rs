@@ -121,6 +121,9 @@ const MARINE_DIFFUSIVITY: f64 = 300.0;
 /// A plausible choice, for the validation pass to calibrate.
 const WAVE_DEPTH: f64 = 100.0;
 
+/// Depth about which a rifting lithosphere necks, m (accuracy pass A6).
+const NECKING_DEPTH: f64 = 10_000.0;
+
 /// Bulk densities, kg/m³: typical values for each rock type (as tabulated,
 /// for example, by Telford et al. 1990), rounded.
 mod density {
@@ -445,6 +448,12 @@ fn basalt_to_escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         // Sediment offshore (accuracy pass A2).
         marine_diffusivity: MARINE_DIFFUSIVITY,
         wave_depth: WAVE_DEPTH,
+        // Southern Africa rose about a kilometre in the Late Cretaceous as it
+        // moved over the African superswell (Braun et al. 2014): here from
+        // 100 to 70 million years ago, 83 to 113 Myr on this clock.
+        dynamic_uplift: 1000.0,
+        dynamic_start: 83.0e6,
+        dynamic_end: 113.0e6,
         ..Params::default()
     };
     let mut model = Model::new(grid, z, base, vec![0.0; n], strat, params);
@@ -498,7 +507,12 @@ fn basalt_to_escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         decay: 6000.0,
     };
     let faults = vec![fault(0.62), fault(0.72), fault(0.82)];
-    model.rift = Some(Rift::new(&model.grid, 3.0e6, 25.0e6, beta, faults));
+    // The lithosphere necks about a level 10 km down, the shallow end of
+    // the 10 to 25 km found at rifted margins (Kooi et al. 1992): the push
+    // back from the necking lifts the land beside the rift about a
+    // kilometre (accuracy pass A6). Deeper necking lifts it more than the
+    // 1 to 2 km seen at most margins.
+    model.rift = Some(Rift::new(&model.grid, 3.0e6, 25.0e6, beta, faults).with_necking(NECKING_DEPTH));
     model
 }
 

@@ -266,6 +266,54 @@ against known solutions.
   because a glaciated range also sends far more sediment down its rivers
   and into the sea.
 
+- **Accuracy pass A6: uplift from rifting and the mantle.**
+  - *Rift flanks by necking* (Braun & Beaumont 1989; Kooi et al. 1992). A
+    rift can now neck about a strong level `z_n` down. It is pulled down by
+    `z_n (1 - 1/beta)`, and the column's imbalance against McKenzie's
+    subsidence pushes back up through the bending plate. Over a wide rift
+    the push cancels the extra pull, but it is spread over the plate's
+    flexural length, so the land beside the rift is lifted into flanks and
+    the rift's margin sinks deeper. With no necking depth, no isostasy or a
+    rigid plate, the rift sinks locally as in A3.
+  - *Mantle-driven uplift.* A set amount over a set period, the same
+    everywhere on the map, sea floor included; isostasy does not answer it.
+    It has sliders in the viewer.
+
+  Tests:
+  - the pull and push add up to McKenzie's subsidence;
+  - a necking rift on a strengthless plate sinks under water exactly as in
+    A3;
+  - a necking rift on a 20 km plate lifts its flank 2 km, fading inland,
+    while with no necking or no strength the flank stays put;
+  - mantle uplift raises the map by exactly its amount over its period.
+
+  The margin scenario now necks about 10 km down, the shallow end of the
+  published 10 to 25 km, and rises a kilometre from 100 to 70 Ma (83 to
+  113 Myr on its clock; Braun et al. 2014). 15 km of necking gave 2.9 km
+  flanks and a margin 7.5 km deep, more than margins show.
+
+  The margin run (256 x 256 to 183 Myr) now grows a great escarpment:
+  - the rift's flank lifts the plateau beside the hinge to about 2 km by
+    30 Myr;
+  - rivers cut back into it from the coast, and its edge, where the basalt
+    cap ends, retreats inland: 58 km from the west edge at 30 Myr (at the
+    coast), 45 km at 61 Myr, 39 km at 91 Myr and 24 km at 122 Myr, about
+    0.4 km/Myr, fastest after the Cretaceous uplift;
+  - below it the Karoo strata are laid bare in a dissected lowland, as
+    below the Drakensberg;
+  - at 122 Myr the plateau averages 3.2 km and the land below the
+    escarpment 1.2 km, close to Lesotho's highlands at about 3 km and the
+    Drakensberg's 1.5 to 2 km of relief;
+  - the coast, which crept inland before A6, holds near the hinge and then
+    moves out as the uplift lifts the shelf (the sea covers 39% of the map
+    at 30 Myr and 25% at 183 Myr).
+
+  But the map is too narrow for the whole history. By about 150 Myr the
+  escarpment reaches the west edge, whose cells stand for the interior
+  beyond and do not erode, so they ride up with the plate as a wall more
+  than 4 km high. The retreat rate rests on rock resistances that are
+  guesses, for the validation pass to calibrate.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -382,18 +430,36 @@ Agreed to come after the numbered slices.
       cross-profile (about 1 for V, toward 2 for glacial troughs); an
       overdeepened basin forming; debris leaving at the snout, with rock
       conserved; no river cutting under ice; the buzzsaw still holding.
-  - **A6. Uplift from rifting and the mantle** (proposed after A3; to
-    review before starting).
-    - *Rift-flank uplift.* Thinning unloads the lithosphere, and the plate
-      flexes up along the rift's edges (Weissel & Karner 1989), raising a
-      shoulder along the hinge. Add the flexural response to that
-      unloading.
-    - *Mantle-driven uplift.* An optional broad uplift of a set amount over
-      a set period, standing for dynamic topography: southern Africa rose
-      about a kilometre in the Late Cretaceous as it moved over the African
-      superswell (Braun et al. 2014).
-    - *Then* retune the margin scenario so that its escarpment emerges, and
-      compare it with the Drakensberg's height and retreat.
+  - **A6. Uplift from rifting and the mantle** (done).
+    - *Rift-flank uplift by necking* (Braun & Beaumont 1989; Kooi et al.
+      1992). A stretching lithosphere thins about a strong level 10 to
+      25 km down, the necking depth, so the rift is first pulled down by
+      the crust thinned above that level, `z_n (1 - 1/beta)`, far more than
+      local isostasy would leave it. The difference from McKenzie's
+      subsidence pushes back up as a load on the bending plate. Over a wide
+      rift that cancels, leaving the rift floor near McKenzie's subsidence,
+      but it is spread over the plate's flexural width, so the rift's
+      flanks rise. This uses the existing plate solver: the rift adds that
+      load to what the plate already answers.
+    - *Mantle-driven uplift.* A set amount over a set period, applied to
+      the plate everywhere on the map, land and sea floor alike, as
+      dynamic topography is broader than any map. It is held up by mantle
+      flow, not by loads, so isostasy does not answer it.
+    - *Then* retune the margin scenario: a necking depth within the
+      published range, and about a kilometre of uplift in the Late
+      Cretaceous (Braun et al. 2014). Check whether an escarpment emerges,
+      and compare its height with the Drakensberg's.
+    - *Review.*
+      - On a strengthless plate the necking load cancels locally, so the
+        rift must sink exactly as in A3. The A3 tests stay, and a new one
+        checks this.
+      - Uniform stretching over the whole map raises no flank.
+      - With isostasy off, or a rigid plate, nothing can push the rift back
+        up, so the rift falls back to A3's local subsidence.
+      - Flank uplift should come out at a few hundred metres to about 2 km,
+        as observed at rifted margins; much more would mean the load is
+        overstated.
+      - Thermal subsidence stays local (an approximation to state).
 - **Validation pass.** Load real elevation data (the Drakensberg first) and
   compare measurable statistics: slope against drainage area, the spread of
   elevations, relief, escarpment shape. Use them, and published erosion
@@ -492,15 +558,20 @@ Agreed to come after the numbered slices.
   carries on beyond them, so as much flows in as out (A3).
 - Rifting (A3): uniform McKenzie stretching with textbook constants.
   Cooling during rifting is ignored (thermal subsidence starts when rifting
-  ends). Stretching drives subsidence locally while the loads on top bend
-  the plate. There is no rift-flank uplift, magmatic underplating or flow
+  ends). Without necking, stretching drives subsidence locally while the
+  loads on top bend the plate. With it (A6), the necking depth is a single
+  number for the whole rift, chosen within the published range; flank
+  uplift is sensitive to it (10 km gives about a kilometre in the margin
+  scenario, 15 km nearly three). There is no magmatic underplating or flow
   of the lower crust. Faults are kinematic: vertical motion only, a set
-  throw, and a set share for the footwall. As a result the margin scenario
-  shows a drowned margin beside a low basalt plateau rather than a great
-  escarpment: its plateau stands about 1 km high where Lesotho's stands
-  3 km, and nothing raises a shoulder along the rift (A6). Its map, 102 km
-  across at 256 x 256, is far narrower than a real margin and the plate
-  beneath it; use 256 or larger.
+  throw, and a set share for the footwall. The mantle-driven uplift is a
+  set amount over a set period, the same everywhere, not a model of the
+  mantle. The margin scenario's map, 102 km across at 256 x 256, is far
+  narrower than a real margin and the plate beneath it: its escarpment
+  reaches the west edge by about 150 Myr, after which the edge stands as a
+  wall over 4 km high. Use 256 or larger, and read the last 30 Myr with
+  that in mind; choosing the map's size apart from its resolution
+  (feature pass) is the fix.
 - Rain: the theory is linear and assumes gentle terrain, so it overstates
   rain on a wall as abrupt as the escarpment. "Storm time", the fraction of
   the time rain-bearing weather prevails, is a calibration setting: the

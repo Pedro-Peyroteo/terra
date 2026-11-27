@@ -28,6 +28,25 @@
 //! water-loaded figures (about 2 km for beta = 2) emerge rather than being
 //! imposed.
 //!
+//! **Necking and rift flanks** (Braun & Beaumont 1989; Kooi et al. 1992).
+//! A lithosphere with strength does not thin evenly: it necks about a
+//! strong level some 10 to 25 km down, which stays where it is, so the
+//! crust above that level is thinned in place and the surface is first
+//! pulled down by
+//!
+//! ```text
+//! S_n = z_n (1 - 1/beta),
+//! ```
+//!
+//! more than local isostasy would leave it. The difference, `S_n - S_i`,
+//! is a column out of balance that pushes back up, and the plate answers it
+//! by bending: over a rift much wider than the plate's flexural length the
+//! push cancels the extra pull and the floor ends near `S_i`, but the push
+//! is spread over that length, so the land beside the rift is lifted into
+//! flanks. With a necking depth `z_n` given, the rift's motion is the pull
+//! `S_n` and the push is handed to the plate (see [`Rift::rates`]); without
+//! one, or where the plate cannot bend, the rift sinks by `S_i` locally.
+//!
 //! Rifting also breaks the brittle upper crust into tilted blocks along
 //! normal faults. Each fault here drops its hanging wall and raises its
 //! footwall by a fraction of that, both fading with distance from the fault:
@@ -123,6 +142,8 @@ pub struct Rift {
     /// Stretching factor at each cell (1 where the land is not stretched).
     pub beta: Vec<f64>,
     pub faults: Vec<Fault>,
+    /// Depth of necking, m: 0 for local subsidence (see the module notes).
+    pub necking: f64,
     /// For each cell: the air-loaded initial and eventual thermal
     /// subsidence, and the faults' combined motion per metre of throw.
     initial: Vec<f64>,
@@ -142,12 +163,30 @@ impl Rift {
                 faults.iter().map(|f| f.throw * f.profile(x, y)).sum()
             })
             .collect();
-        Self { start, end, beta, faults, initial, thermal, faulting }
+        Self { start, end, beta, faults, necking: 0.0, initial, thermal, faulting }
+    }
+
+    /// The same rift necking about a strong level `depth` metres down.
+    pub fn with_necking(mut self, depth: f64) -> Self {
+        assert!(depth >= 0.0);
+        self.necking = depth;
+        self
+    }
+
+    /// How far necking alone pulls a cell down over the rifting, m.
+    pub fn necking_pull(&self, i: usize) -> f64 {
+        self.necking * (1.0 - 1.0 / self.beta[i].max(1.0))
     }
 
     /// Mean vertical velocity of the rock at each cell over the step
     /// `[from, from + dt]`, m/yr (negative is sinking), written to `out`.
-    pub fn rates(&self, from: f64, dt: f64, out: &mut [f64]) {
+    ///
+    /// With a necking depth and a plate that can bend (`flexural`), the
+    /// rifting part of that velocity is the necking pull, and `push` is
+    /// given the rate, m/yr, at which the column's imbalance pushes back
+    /// up, for the plate to answer. Otherwise the rift sinks by McKenzie's
+    /// subsidence on its own and `push` is zero.
+    pub fn rates(&self, from: f64, dt: f64, flexural: bool, out: &mut [f64], push: &mut [f64]) {
         let duration = self.end - self.start;
         let rifting = ((from + dt).min(self.end) - from.max(self.start)).max(0.0) / dt;
         // Thermal subsidence so far, as a fraction of its total, at the
@@ -155,9 +194,11 @@ impl Rift {
         let tau = thermal_time();
         let cooled = |t: f64| if t > self.end { 1.0 - (-(t - self.end) / tau).exp() } else { 0.0 };
         let cooling = (cooled(from + dt) - cooled(from)) / dt;
+        let necks = flexural && self.necking > 0.0;
         for (i, rate) in out.iter_mut().enumerate() {
-            *rate = rifting * (self.faulting[i] - self.initial[i]) / duration
-                - cooling * self.thermal[i];
+            let pull = if necks { self.necking_pull(i).max(self.initial[i]) } else { self.initial[i] };
+            *rate = rifting * (self.faulting[i] - pull) / duration - cooling * self.thermal[i];
+            push[i] = rifting * (pull - self.initial[i]) / duration;
         }
     }
 
@@ -214,21 +255,49 @@ mod tests {
         let grid = Grid::new(10, 10, 1000.0);
         let beta = vec![2.0; grid.len()];
         let rift = Rift::new(&grid, 1.0e6, 11.0e6, beta, Vec::new());
-        let mut rates = vec![0.0; grid.len()];
+        let (mut rates, mut push) = (vec![0.0; grid.len()], vec![0.0; grid.len()]);
         let (mut sunk, mut t, dt) = (0.0, 0.0, 50_000.0);
         while t < 11.0e6 {
-            rift.rates(t, dt, &mut rates);
+            rift.rates(t, dt, true, &mut rates, &mut push);
+            assert_eq!(push[0], 0.0, "no necking, no push");
             sunk -= rates[0] * dt;
             t += dt;
         }
         assert!((sunk / initial_subsidence(2.0) - 1.0).abs() < 1.0e-9, "{sunk}");
         // A thermal time constant later, 1 - 1/e of the thermal subsidence.
         while t < 11.0e6 + thermal_time() {
-            rift.rates(t, dt, &mut rates);
+            rift.rates(t, dt, true, &mut rates, &mut push);
             sunk -= rates[0] * dt;
             t += dt;
         }
         let expected = initial_subsidence(2.0) + (1.0 - (-1.0f64).exp()) * thermal_subsidence(2.0);
         assert!((sunk / expected - 1.0).abs() < 1.0e-3, "{sunk} vs {expected}");
+    }
+
+    /// Necking about a level 20 km down pulls a rift stretched by 2 down
+    /// 10 km, and the column pushes back by all but McKenzie's 1.47 km of
+    /// it. Where the plate cannot bend the rift simply sinks by that.
+    #[test]
+    fn necking_pulls_down_and_the_column_pushes_back() {
+        let grid = Grid::new(10, 10, 1000.0);
+        let rift = Rift::new(&grid, 0.0, 10.0e6, vec![2.0; grid.len()], Vec::new()).with_necking(20_000.0);
+        assert!((rift.necking_pull(0) - 10_000.0).abs() < 1.0e-9);
+        let (mut rates, mut push) = (vec![0.0; grid.len()], vec![0.0; grid.len()]);
+        for flexural in [true, false] {
+            let (mut pulled, mut pushed, mut t) = (0.0, 0.0, 0.0);
+            while t < 10.0e6 {
+                rift.rates(t, 50_000.0, flexural, &mut rates, &mut push);
+                pulled -= rates[0] * 50_000.0;
+                pushed += push[0] * 50_000.0;
+                t += 50_000.0;
+            }
+            let net = pulled - pushed;
+            assert!((net / initial_subsidence(2.0) - 1.0).abs() < 1.0e-9, "net {net}");
+            if flexural {
+                assert!((pulled - 10_000.0).abs() < 1.0e-6, "pulled {pulled}");
+            } else {
+                assert_eq!(pushed, 0.0);
+            }
+        }
     }
 }

@@ -1679,6 +1679,125 @@ fn stretching_under_water_gives_water_loaded_subsidence() {
     assert!((sunk / expected - 1.0).abs() < 0.01, "after cooling: {sunk} m vs {expected} m");
 }
 
+/// On a plate with no strength a necking rift's push back cancels its extra
+/// pull where it stands, so it sinks just as McKenzie's model says (here
+/// under water, as in the test above).
+#[test]
+fn a_necking_rift_on_a_weak_plate_sinks_as_mckenzie_said() {
+    let size = 20;
+    let grid = Grid::new(size, size, 2000.0);
+    let n = grid.len();
+    let z = vec![-10.0; n];
+    let base: Vec<bool> = (0..n)
+        .map(|i| {
+            let (x, y) = (i % size, i / size);
+            x == 0 || y == 0 || x == size - 1 || y == size - 1
+        })
+        .collect();
+    let params = Params {
+        dt: 20_000.0,
+        k_scale: 0.0,
+        diffusivity: 0.0,
+        isostasy: 2700.0 / 3300.0,
+        elastic_thickness: 0.0,
+        ..Params::default()
+    };
+    let mut model = Model::new(grid, z, base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
+    let (start, end, beta) = (0.0, 10.0e6, 2.0);
+    model.rift = Some(Rift::new(&model.grid, start, end, vec![beta; n], Vec::new()).with_necking(20_000.0));
+    // One step past the end, for the plate to answer the last push.
+    while model.time < end + model.params.dt {
+        model.step();
+    }
+    let centre = model.grid.idx(size / 2, size / 2);
+    let sunk = -10.0 - model.z[centre];
+    let loading = 3300.0 / (3300.0 - sea::WATER_DENSITY);
+    let expected = rift::initial_subsidence(beta) * loading;
+    assert!((sunk / expected - 1.0).abs() < 0.01, "after rifting: {sunk} m vs {expected} m");
+}
+
+/// A rift that necks on a plate with strength lifts the land beside it
+/// into flanks (Weissel & Karner 1989; Kooi et al. 1992), highest at the
+/// rift's edge and fading inland over the plate's flexural length. Without
+/// necking, or on a plate with no strength, the land beside it stays put.
+#[test]
+fn a_necking_rift_lifts_its_flanks() {
+    let (nx, ny) = (64, 16);
+    let run = |necking: f64, te: f64| {
+        let grid = Grid::new(nx, ny, 2000.0);
+        let n = grid.len();
+        // High land, so that nothing floods. Stretching grows over 40 km
+        // to a factor of 2 across the east of the map.
+        let z = vec![3000.0; n];
+        let base: Vec<bool> = (0..n).map(|i| i % nx == 0 || i % nx == nx - 1).collect();
+        let params = Params {
+            dt: 50_000.0,
+            k_scale: 0.0,
+            diffusivity: 0.0,
+            inland_lowering: 0.0,
+            isostasy: 2700.0 / 3300.0,
+            elastic_thickness: te,
+            ..Params::default()
+        };
+        let mut model = Model::new(grid, z, base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
+        let beta: Vec<f64> = (0..n).map(|i| 1.0 + ((i % nx) as f64 - 24.0).clamp(0.0, 20.0) / 20.0).collect();
+        model.rift = Some(Rift::new(&model.grid, 0.0, 10.0e6, beta, Vec::new()).with_necking(necking));
+        while model.time < 10.0e6 + model.params.dt {
+            model.step();
+        }
+        (0..nx).map(|x| model.z[(ny / 2) * nx + x] - 3000.0).collect::<Vec<f64>>()
+    };
+    let flank = |row: &[f64]| row[22];
+    let necked = run(15_000.0, 20_000.0);
+    eprintln!("{:?}", necked.iter().map(|v| v.round()).collect::<Vec<_>>());
+    assert!(flank(&necked) > 200.0 && flank(&necked) < 2500.0, "flank uplift {} m", flank(&necked));
+    // Highest near the rift, fading inland.
+    assert!(necked[22] > necked[12] && necked[12] > necked[2]);
+    // The rift floor still sinks, by about McKenzie's figure.
+    let floor = necked[56];
+    let mckenzie = rift::initial_subsidence(2.0);
+    assert!(floor < -0.5 * mckenzie && floor > -2.0 * mckenzie, "rift floor {floor} m");
+    // No necking, or no strength: the land beside the rift does not rise.
+    for row in [run(0.0, 20_000.0), run(15_000.0, 0.0)] {
+        assert!(flank(&row).abs() < 1.0, "flank moved {} m", flank(&row));
+    }
+}
+
+/// Mantle-driven uplift raises the whole map by the set amount over the set
+/// period, and isostasy does not answer it.
+#[test]
+fn dynamic_uplift_raises_the_map_by_its_amount() {
+    let size = 16;
+    let grid = Grid::new(size, size, 1000.0);
+    let n = grid.len();
+    let base: Vec<bool> = (0..n).map(|i| i % size == 0).collect();
+    let params = Params {
+        dt: 100_000.0,
+        k_scale: 0.0,
+        diffusivity: 0.0,
+        inland_lowering: 0.0,
+        isostasy: 2700.0 / 3300.0,
+        elastic_thickness: 20_000.0,
+        dynamic_uplift: 1000.0,
+        dynamic_start: 2.0e6,
+        dynamic_end: 6.0e6,
+        ..Params::default()
+    };
+    let mut model = Model::new(grid, vec![500.0; n], base, vec![0.0; n], Stratigraphy::uniform(1.0e-3), params);
+    while model.time < 4.0e6 - 1.0 {
+        model.step();
+    }
+    for i in 0..n {
+        assert!((model.z[i] - 1000.0).abs() < 1.0e-6, "half way, cell {i} at {}", model.z[i]);
+    }
+    while model.time < 8.0e6 {
+        model.step();
+    }
+    for i in 0..n {
+        assert!((model.z[i] - 1500.0).abs() < 1.0e-6, "at the end, cell {i} at {}", model.z[i]);
+    }
+}
+
 /// With nothing else at work, a fault moves the land by exactly its throw
 /// times its profile: down on the hanging wall, up a fraction of that on
 /// the footwall.
@@ -1755,8 +1874,9 @@ fn flood_basalt_rifts_into_a_margin() {
     let capped = west.iter().filter(|&&i| model.material[i] == basalt).count();
     assert!(capped * 2 > west.len(), "the western plateau keeps its basalt: {capped} of {}", west.len());
     // Most of the basalt's weight is taken up by the plate sinking beneath
-    // it, but the plateau still stands above the plain it buried, while the
-    // margin has sunk below the sea.
+    // it, but the plateau still stands above the plain it buried (and the
+    // rift's necking lifts the land beside it), while the margin has sunk
+    // below the sea.
     let high = west.iter().map(|&i| model.z[i]).sum::<f64>() / west.len() as f64;
     assert!(high > 800.0, "the plateau stands above the old plain: {high} m");
     let margin: Vec<usize> = (0..model.grid.len()).filter(|i| i % 64 > 56).collect();
