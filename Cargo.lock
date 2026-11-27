@@ -2042,6 +2042,7 @@ dependencies = [
 name = "terra-validate"
 version = "0.1.0"
 dependencies = [
+ "terra-core",
  "tiff",
 ]
 
