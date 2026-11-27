@@ -392,6 +392,64 @@ against known solutions.
   stands only 16 km from the map's west edge, so its plateau zone is
   small.
 
+- **Validation pass V4: comparing with the Drakensberg.** A `compare`
+  command runs a scenario through its history, ages counted on the
+  scenario's own clock. It follows the escarpment's position and
+  measures the rock removed since 130, 91, 78 and 10 Ma where published
+  studies measured it, then reports the present-day landscape zone by
+  zone. The published values:
+  - Fleming et al. (1999), cosmogenic chlorine-36: the southern Drakensberg
+    escarpment retreats 50 to 95 m/Myr and its summits lower about
+    6 m/Myr;
+  - Brown, Summerfield & Gleadow (2002), apatite fission tracks: about
+    3.1 ± 1.2 km removed since about 91 Ma 30 km seaward of the
+    escarpment, 1.7 ± 0.5 km since about 78 Ma west of the Lesotho
+    Highlands, at least 4.5 km near the coast since breakup, and rates
+    near 10 m/Myr through the Tertiary;
+  - van der Beek et al. (2002): under 25 km of retreat since breakup.
+
+  The margin scenario on a 205 km map (512 x 512), where its escarpment
+  stays on the map to the present, against the real south swath (the
+  102 km map's escarpment reaches the west edge by about 25 Ma; the
+  escarpment scenario at 256 x 256 agrees on every point but one, below):
+
+  | | Model | Drakensberg | |
+  |---|---|---|---|
+  | crest | 3.06 km | 3.08 km | matches |
+  | plateau behind | 2.39 km | 2.43 km | matches |
+  | plateau: median slope, relief | 0.138, 870 m | 0.165, 878 m | matches |
+  | removed since 91 Ma, 30 km seaward | 2.6 km | 3.1 ± 1.2 km | matches |
+  | lowland erosion now | 9 m/Myr | about 10 m/Myr | matches |
+  | summit lowering now | 1.7 m/Myr | about 6 m/Myr | a little slow |
+  | land 15 to 35 km in front | 1.04 km | 1.83 km | too low |
+  | face over 10 km | 0.17 | 0.10 | too steep |
+  | lowland: median slope, relief | 0.25, 1.0 km | 0.08, 0.56 km | too rugged |
+  | retreat since 130 Ma | 45 km | under 25 km | too far |
+  | retreat now | about 450 m/Myr | 50 to 95 m/Myr | 5 to 9 times too fast |
+  | removed since 130 Ma near the coast | 0.4 km | at least 4.5 km | far too little |
+  | removed since 78 Ma far inland | 0.1 km | 1.7 ± 0.5 km | far too little |
+
+  The escarpment scenario's one difference: its plateau stands too high
+  (3.3 km), lifted by the rebound as the wall wears back.
+
+  What the mismatches point to, for V5:
+  - *A wall too tall, steep and fast.* The face falls 2 km where the real
+    one falls 1.3 km, and the land in front is too low. The retreat
+    depends on the cap rocks (basalt, the massive sandstone) against the
+    weak mudstones beneath, whose resistances are guesses.
+  - *A lowland too rugged for how fast it wears.* At the same erosion rate
+    (about 10 m/Myr) the model's lowland is three times steeper than the
+    real one, which is the stream-power law's sign of rock three times too
+    resistant, or too little water. The scenarios also put soft mudstone
+    all the way down, where the real lowland reaches the hard Natal Group
+    sandstone and granite-gneiss basement toward the coast.
+  - *Missing early exhumation at the coast and inland.* The real margin
+    lost 4.5 km near the coast after breakup and 1.7 km far inland in the
+    Late Cretaceous. The model has neither a high coastal flank early on
+    nor a falling base level for the interior (its interior edge lowers
+    only 3 m/Myr). The interior's drainage to the Atlantic, through the
+    Orange River, is beyond the map.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -561,7 +619,8 @@ Agreed to come after the numbered slices.
     - a swath profile across the escarpment (mean, highest and lowest
       elevation against distance from the coast), giving the escarpment's
       height, steepness and distance inland.
-  - **V4. Comparing.** The escarpment and margin scenarios against the
+  - **V4. Comparing** (done; see Done for what fits and what does not).
+    The escarpment and margin scenarios against the
     Drakensberg swath, zone by zone (plateau, escarpment, lowland), and
     against published denudation and retreat rates from cosmogenic
     nuclides and thermochronology, to be looked up and cited then.

@@ -47,3 +47,18 @@ cargo run --release -p terra-validate --bin measure -- model <escarpment|margin>
 The Drakensberg swaths run 360 km east from 28°E, 60 km from north to
 south (from 28.7°S or 29.3°S), at the model's 400 m cells. What is measured
 and how is described in `src/measure.rs`.
+
+## Comparing
+
+`compare` runs a scenario through its history and sets it against the
+Drakensberg: the escarpment's position over time, the rock removed since
+130, 91, 78 and 10 Ma where published studies measured it, and the
+present-day landscape zone by zone:
+
+```text
+cargo run --release -p terra-validate --bin compare -- <escarpment|margin> <size> [seed]
+```
+
+The published values and their sources are listed in `src/bin/compare.rs`.
+The margin scenario needs 512 x 512 to keep its escarpment on the map to
+the present (about 30 minutes).
