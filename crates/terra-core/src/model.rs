@@ -315,6 +315,10 @@ struct RiverNode {
     /// Rock released here this step by ice (at its snouts) and by
     /// landslides, m, which the rivers carry away.
     source: f64,
+    /// Highest level of the cells that drain into this one, m: sediment
+    /// cannot build the cell above it, for the water carrying it would go
+    /// round. Set in each downstream sweep, from the donors' new levels.
+    ceiling: f64,
 }
 
 impl RiverNode {
@@ -1110,7 +1114,7 @@ impl Model {
                 self.cover.erode(i, depth);
             }
         }
-        self.ice_grid.carry(&self.glacial, &mut self.outwash);
+        self.ice_grid.carry(&self.glacial, &self.flow.area, &mut self.outwash);
     }
 
     /// Total rock uplift rate at a cell, m/yr: tectonic (uplift and rifting)
@@ -1189,6 +1193,7 @@ impl Model {
                 rate_below: 0.0,
                 gain: 0.0,
                 source: self.outwash[i] + self.slid[i],
+                ceiling: f64::INFINITY,
             };
             if self.sea[i] {
                 node.kind = NodeKind::Sea;
@@ -1274,6 +1279,7 @@ impl Model {
             // cell per pass.
             for node in &mut self.nodes {
                 node.inflow = 0.0;
+                node.ceiling = node.top;
             }
             let mut worst: f64 = 0.0;
             for k in (0..count).rev() {
@@ -1287,7 +1293,9 @@ impl Model {
                 let carried = node.inflow + node.source + node.top - node.z;
                 for d in node.first_drop as usize..node.first_drop as usize + node.drops as usize {
                     let drop = self.drops[d];
-                    self.nodes[drop.to as usize].inflow += carried * drop.share;
+                    let below = &mut self.nodes[drop.to as usize];
+                    below.inflow += carried * drop.share;
+                    below.ceiling = below.ceiling.max(node.level());
                 }
             }
             // Done when the second look changed nothing that matters.
@@ -1355,6 +1363,9 @@ impl Model {
                 let first = time_to_cut(start, base, node.rate, below, n, law, time);
                 // The last estimate for this cell is a good first guess.
                 let guess = node.z;
+                // Sediment cannot heap the cell above the cells feeding it:
+                // what would rise higher is carried on.
+                let ceiling = node.ceiling;
                 Some(if first >= time {
                     // The top unit outlasts the step.
                     solve_incision(start, node.rate, time, below, n, law, guess)
@@ -1373,7 +1384,7 @@ impl Model {
                 } else {
                     let i = self.flow.stack[k] as usize;
                     self.cut_column(i, node.top, start, below, time)
-                })
+                }.min(ceiling))
             }
         }
     }

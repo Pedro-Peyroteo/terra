@@ -314,6 +314,25 @@ against known solutions.
   than 4 km high. The retreat rate rests on rock resistances that are
   guesses, for the validation pass to calibrate.
 
+- **Validation pass V1: no more sediment spikes.** On the glaciated
+  range's flat forelands single cells rose hundreds of metres in a step,
+  up to several kilometres above everything around them (reported from
+  the viewer). Two causes, both fixed:
+  - a glacier's debris was spread over its whole 1 km ice cell at the
+    snout, mostly onto cells with only a trickle of water. It now goes into
+    the meltwater stream, the cell draining the most;
+  - nothing stopped a river from heaping sediment into a cell far above
+    the cells feeding it. A deposit can now build a cell no higher than
+    the highest cell draining into it, since water cannot carry sediment
+    uphill. What would rise higher is carried on, so nothing is lost.
+
+  Over 300 steps at 256 x 256, spikes built by deposits fell from about
+  250 to 33, and the worst from 2.5 km above the land around it to under
+  230 m, about what a steep summit stands at on 250 m cells. Tested: no
+  deposit in the glaciated range stands more than 50 m above its
+  surroundings, a test that fails without the fix. The escarpment is
+  unchanged (mean 1885 m at 30 Myr).
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -461,8 +480,8 @@ Agreed to come after the numbered slices.
         overstated.
       - Thermal subsidence stays local (an approximation to state).
 - **Validation pass** (next).
-  - Start by fixing the single-cell sediment spikes of the glaciated range
-    (see known limitations), which would spoil its statistics.
+  - Start by fixing the single-cell sediment spikes of the glaciated range,
+    which would spoil its statistics (V1, done).
   - Load real elevation data (the Drakensberg first) and compare
     measurable statistics: slope against drainage area, the spread of
     elevations, relief, escarpment shape.
@@ -562,10 +581,6 @@ Agreed to come after the numbered slices.
   faults only move up and down).
 - A threshold hillslope angle that depends on the rock, so that glacial
   troughs in strong rock keep steep walls (A5).
-- A limit on how much sediment a river can lay on one cell in one step
-  (single-cell spikes in the glaciated range; see known limitations).
-  Reported from the viewer: sharp spikes standing out of the flat
-  forelands. Planned for the start of the validation pass.
 - Lakes filling in streaks. Water and sediment cross a lake along the
   routing's straight paths over its flat surface, so a lake's floor fills
   along those lines instead of from its inlets outward as a delta. Seen
@@ -676,11 +691,6 @@ Agreed to come after the numbered slices.
   - Debris is released over the ice cell where a glacier ends, about a
     kilometre across; there are no moraines.
   - Floating ice is not modelled beyond ceasing to erode.
-- Rivers carrying very large loads (in the glaciated range, while ice is
-  wearing the range down fast) can dump a step's worth on a single cell
-  near the coast, building a spike up to a few kilometres high that is cut
-  down within a few steps. This predates A5 (before it, spikes reached
-  13 km). It needs a limit on how much a cell can take in one step.
 - Sediment only accumulates where the land is not rising. The escarpment
   scenario erodes everywhere, so its rivers pass their load to the sea and
   store almost none; alluvial plains appear in the mountain-belt forelands.

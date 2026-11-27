@@ -630,9 +630,13 @@ impl IceGrid {
 
     /// Carry the rock the ice eroded (`eroded`, m on each model cell) along
     /// the ice to where the glacier ends: the ice cell where its flux runs
-    /// out, or the last before it reaches an outlet. There it is released,
-    /// spread evenly over that cell's model cells, into `outwash` (m).
-    pub fn carry(&mut self, eroded: &[f64], outwash: &mut [f64]) {
+    /// out, or the last before it reaches an outlet. There it is released
+    /// into `outwash` (m) at the meltwater stream: the model cell of that
+    /// ice cell with the largest drainage `area`, which carries the
+    /// glacier's whole catchment. (Spread over the ice cell instead, most of
+    /// it lands on cells with only a trickle of water, which drop it on the
+    /// spot as spikes hundreds of metres high.)
+    pub fn carry(&mut self, eroded: &[f64], area: &[f64], outwash: &mut [f64]) {
         outwash.fill(0.0);
         self.load.fill(0.0);
         for (i, &e) in eroded.iter().enumerate() {
@@ -651,10 +655,9 @@ impl IceGrid {
             if self.flux[c] > 0.0 && r != c && !self.outlet[r] {
                 self.load[r] += load;
             } else {
-                let share = load / self.count[c] as f64;
-                for i in self.members(c) {
-                    outwash[i] += share;
-                }
+                // Into the meltwater stream: the cell draining the most.
+                let mouth = self.members(c).max_by(|&a, &b| area[a].total_cmp(&area[b])).unwrap();
+                outwash[mouth] += load;
             }
             self.load[c] = 0.0;
         }

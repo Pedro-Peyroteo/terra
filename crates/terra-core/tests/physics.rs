@@ -1407,6 +1407,40 @@ fn a_glacier_carves_a_trough_and_overdeepens_it() {
     assert!(deepest > 50.0, "the bed should be overdeepened: the deepest hollow is {deepest} m");
 }
 
+/// A river cannot heap sediment into a cell above the cells that feed it,
+/// for the water would go round. In the glaciated range the ice sends huge
+/// loads onto flat forelands; they build the forelands up, but never into
+/// spikes standing above the land around them.
+#[test]
+fn deposits_do_not_rise_above_the_flow_that_feeds_them() {
+    let mut model = Scenario::GlaciatedRange.build(128, 128, 1);
+    let (n, nx) = (model.grid.len(), 128i64);
+    let mut built = 0.0;
+    for _ in 0..150 {
+        let before = model.z.clone();
+        model.step();
+        for i in 0..n {
+            let rise = model.z[i] - before[i];
+            if rise <= 20.0 {
+                continue;
+            }
+            built += rise;
+            let (x, y) = ((i as i64) % nx, (i as i64) / nx);
+            let mut highest = f64::MIN;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (u, v) = (x + dx, y + dy);
+                    if (dx, dy) != (0, 0) && u >= 0 && v >= 0 && u < nx && v < nx {
+                        highest = highest.max(model.z[(v * nx + u) as usize]);
+                    }
+                }
+            }
+            assert!(model.z[i] < highest + 50.0, "a deposit at ({x}, {y}) stands {} m above the land around it", model.z[i] - highest);
+        }
+    }
+    assert!(built > 1000.0, "the test should see sediment building up: {built} m");
+}
+
 /// Rivers do not cut or fill beneath ice: with the ice itself not eroding,
 /// every iced cell keeps its height while rivers work the land around.
 #[test]
