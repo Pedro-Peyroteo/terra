@@ -161,10 +161,12 @@ pub const COUPLING_LENGTH: f64 = 2.0;
 const SUPERCOOLING: f64 = 1.5;
 /// The stress solve stops when its residual falls to this fraction of the
 /// driving stress.
-const STRESS_TOLERANCE: f64 = 1.0e-9;
+const STRESS_TOLERANCE: f64 = 1.0e-6;
 const STRESS_ITERATIONS: usize = 1000;
-/// Steps of bisection for the level of the ice surface in a coarse cell.
+/// Most steps taken to find the level of the ice surface in a coarse cell,
+/// and how closely (a fraction of `H^5`) it is found.
 const LEVEL_STEPS: usize = 60;
+const LEVEL_PRECISION: f64 = 1.0e-9;
 /// Rounds of adjusting those levels, and how closely each coarse cell's
 /// model cells must then carry its flux (as a fraction of its thickness).
 const LEVEL_ROUNDS: usize = 20;
@@ -201,6 +203,13 @@ pub struct IceGrid {
     count: Vec<u32>,
     /// Level added to the smooth surface over each ice cell (see `spread`).
     level: Vec<f64>,
+    /// The coarse surface plus those levels.
+    raised: Vec<f64>,
+    /// Ice cells with ice, and ice cells with ice in or next to them (whose
+    /// model cells `spread` fills), with a mark for the latter.
+    iced: Vec<u32>,
+    touched: Vec<u32>,
+    nearby: Vec<bool>,
     surface: Vec<f64>,
     flow: Flow,
     load: Vec<f64>,
@@ -215,8 +224,10 @@ pub struct IceGrid {
     residual: Vec<f64>,
     direction: Vec<f64>,
     product: Vec<f64>,
-    /// Iterations the last stress solve took.
+    /// Iterations the last stress solve took, and rounds of finding the
+    /// levels the last spread took.
     pub iterations: usize,
+    pub rounds: usize,
 }
 
 const NONE: u32 = u32::MAX;
@@ -245,6 +256,10 @@ impl IceGrid {
             slope: vec![0.0; n],
             count,
             level: vec![0.0; n],
+            raised: vec![0.0; n],
+            iced: Vec::new(),
+            touched: Vec::new(),
+            nearby: vec![false; n],
             surface: vec![0.0; n],
             flow: Flow::new(n),
             load: vec![0.0; n],
@@ -259,6 +274,7 @@ impl IceGrid {
             direction: Vec::new(),
             product: Vec::new(),
             iterations: 0,
+            rounds: 0,
         }
     }
 
@@ -378,41 +394,74 @@ impl IceGrid {
     /// for each ice cell, both interpolated smoothly, so the surface has no
     /// steps. The levels are found in a few rounds, each moving every ice
     /// cell's level so that its model cells carry its flux (the mean of
-    /// `h^5` is `H^5`), until all are within `LEVEL_TOLERANCE`.
+    /// `h^5` is `H^5`), until all are within `LEVEL_TOLERANCE`. Each step
+    /// starts from the last step's levels, which change little.
+    ///
+    /// Only ice cells and their neighbours are visited: elsewhere every
+    /// field is zero, the interpolated thickness included.
     pub fn spread(&mut self, z: &[f64], ice: &mut [f64], flux: &mut [f64], slope: &mut [f64], coarse: &mut [f64]) {
-        let (nx, ny) = (self.fine_nx, self.fine_ny);
-        ice.fill(0.0);
-        flux.fill(0.0);
-        // Start from the last step's levels, which change little.
+        let (cx, cy) = (self.grid.nx, self.grid.ny);
+        // Model cells that had ice, or ice interpolated over them, last time.
+        for &c in &self.touched {
+            for i in self.members(c as usize) {
+                (ice[i], flux[i], slope[i], coarse[i]) = (0.0, 0.0, 0.0, 0.0);
+            }
+        }
+        self.iced.clear();
+        self.touched.clear();
+        self.nearby.fill(false);
         for c in 0..self.grid.len() {
             if self.thickness[c] <= 0.0 {
                 self.level[c] = 0.0;
+                continue;
+            }
+            self.iced.push(c as u32);
+            let (x, y) = ((c % cx) as i32, (c / cx) as i32);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (u, v) = (x + dx, y + dy);
+                    if u >= 0 && v >= 0 && u < cx as i32 && v < cy as i32 {
+                        let j = v as usize * cx + u as usize;
+                        if !self.nearby[j] {
+                            self.nearby[j] = true;
+                            self.touched.push(j as u32);
+                        }
+                    }
+                }
             }
         }
-        let mut raised = vec![0.0; self.grid.len()];
+        if self.iced.is_empty() {
+            return;
+        }
         let mut gap = Vec::with_capacity(self.factor * self.factor);
-        for _ in 0..LEVEL_ROUNDS {
+        self.rounds = 0;
+        for round in 0..=LEVEL_ROUNDS {
             for c in 0..self.grid.len() {
-                raised[c] = self.bed[c] + self.thickness[c] + self.level[c];
+                self.raised[c] = self.bed[c] + self.thickness[c] + self.level[c];
             }
-            for y in 0..ny {
-                for x in 0..nx {
-                    ice[y * nx + x] = self.interpolate(&raised, x, y);
-                }
+            if round == LEVEL_ROUNDS {
+                break;
             }
+            self.rounds += 1;
             let mut worst: f64 = 0.0;
-            for c in 0..self.grid.len() {
+            for k in 0..self.iced.len() {
+                let c = self.iced[k] as usize;
                 let h = self.thickness[c];
-                if h <= 0.0 {
-                    continue;
-                }
                 gap.clear();
-                gap.extend(self.members(c).map(|i| (i, ice[i] - z[i])));
+                for i in self.members(c) {
+                    let (x, y) = (i % self.fine_nx, i / self.fine_nx);
+                    gap.push((i, self.interpolate(&self.raised, x, y) - z[i]));
+                }
                 let mean = gap.iter().map(|&(_, d)| d.max(0.0).powi(5)).sum::<f64>() / gap.len() as f64;
                 worst = worst.max((mean.powf(0.2) / h - 1.0).abs());
                 self.level[c] += flux_level(&gap, h);
             }
             if worst < LEVEL_TOLERANCE {
+                // The levels were already close enough before this round's
+                // nudge; the surface is recomputed with it all the same.
+                for c in 0..self.grid.len() {
+                    self.raised[c] = self.bed[c] + self.thickness[c] + self.level[c];
+                }
                 break;
             }
         }
@@ -421,22 +470,20 @@ impl IceGrid {
         // consistent. (The gradient of the interpolated surface would not:
         // ice filling a hollow, thick but nearly level, would take up the
         // steeper slopes around it and push ever harder on its bed.)
-        for i in 0..slope.len() {
-            slope[i] = self.slope[self.cell_of(i)];
-            let (x, y) = (i % nx, i / nx);
-            coarse[i] = self.interpolate(&self.thickness, x, y);
-        }
-        for c in 0..self.grid.len() {
-            let h = self.thickness[c];
-            if h <= 0.0 {
-                for i in self.members(c) {
-                    ice[i] = 0.0;
-                }
-                continue;
+        for k in 0..self.touched.len() {
+            let c = self.touched[k] as usize;
+            for i in self.members(c) {
+                let (x, y) = (i % self.fine_nx, i / self.fine_nx);
+                slope[i] = self.slope[c];
+                coarse[i] = self.interpolate(&self.thickness, x, y);
             }
+        }
+        for k in 0..self.iced.len() {
+            let c = self.iced[k] as usize;
             let mut total = 0.0;
             for i in self.members(c) {
-                ice[i] = (ice[i] - z[i]).max(0.0);
+                let (x, y) = (i % self.fine_nx, i / self.fine_nx);
+                ice[i] = (self.interpolate(&self.raised, x, y) - z[i]).max(0.0);
                 total += ice[i].powi(5);
             }
             // The coarse flux shared by h^5, each of the cell's rows across
@@ -642,20 +689,39 @@ pub fn supercooling(climb: f64, surface_slope: f64) -> f64 {
 /// then carry the coarse cell's flux by Glen's law.
 fn flux_level(gap: &[(usize, f64)], h: f64) -> f64 {
     let target = h.powi(5);
-    let mean = |level: f64| gap.iter().map(|&(_, d)| (d + level).max(0.0).powi(5)).sum::<f64>() / gap.len() as f64;
+    let count = gap.len() as f64;
+    // The mean of the fifth powers, less the target, and its slope.
+    let excess = |level: f64| {
+        let (mut sum, mut slope) = (0.0, 0.0);
+        for &(_, d) in gap {
+            let t = (d + level).max(0.0);
+            let t4 = t * t * t * t;
+            sum += t4 * t;
+            slope += 5.0 * t4;
+        }
+        (sum / count - target, slope / count)
+    };
     let highest = gap.iter().map(|&(_, d)| d).fold(f64::MIN, f64::max);
     let lowest = gap.iter().map(|&(_, d)| d).fold(f64::MAX, f64::min);
-    // No ice anywhere, and at least `h` everywhere.
+    // No ice anywhere, and at least `h` everywhere: the root lies between.
     let (mut low, mut high) = (-highest, h - lowest);
+    // Newton's method from no change (the levels are already close), kept
+    // inside the bracket by bisecting whenever it would leave it.
+    let mut level = 0.0_f64.clamp(low, high);
     for _ in 0..LEVEL_STEPS {
-        let mid = 0.5 * (low + high);
-        if mean(mid) < target {
-            low = mid;
-        } else {
-            high = mid;
+        let (g, slope) = excess(level);
+        if g.abs() <= LEVEL_PRECISION * target {
+            break;
         }
+        if g < 0.0 {
+            low = level;
+        } else {
+            high = level;
+        }
+        let next = if slope > 0.0 { level - g / slope } else { f64::NAN };
+        level = if next > low && next < high { next } else { 0.5 * (low + high) };
     }
-    0.5 * (low + high)
+    level
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {

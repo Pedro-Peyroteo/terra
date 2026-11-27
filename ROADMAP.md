@@ -255,11 +255,16 @@ against known solutions.
 
   Glaciated range at 256 x 256 after 3 Myr: with ice, land above the
   1500 m snowline falls from 2.6% of the map to 0.4%, and the highest
-  ground from 2145 m to 1808 m; lakes cover 0.6%. Speed: 132 ms a step
-  against 73 ms without glaciers, over the 30% budget. The glacier step
-  itself takes about 47 ms even when there is almost no ice, because
-  spreading the ice interpolates over the whole map in up to 20 rounds;
-  confining that to iced cells is the next job (in progress).
+  ground from 2145 m to 1808 m; lakes cover 0.6%.
+
+  Speed: through a stretch that reaches a glacial maximum (half the map
+  under ice), the glacier step takes about 20 ms against a 70 ms step
+  without glaciers, within the 30% budget. Three changes got it there from
+  47 ms: ice is spread only over iced cells and their neighbours, each ice
+  cell's level is found by Newton's method instead of bisection, and the
+  stress is solved to a part in a million. The whole step is about 100 ms,
+  because a glaciated range also sends far more sediment down its rivers
+  and into the sea.
 
 ## Slices
 
@@ -415,10 +420,32 @@ Agreed to come after the numbered slices.
   because several things are tied to the cell (rivers begin in every cell,
   lava flows are about three cells wide, a wall narrower than a cell cannot
   be resolved).
-- **Display pass.** Dykes that stand out from the basalt they cut; a view of
-  thin surface deposits (currently hidden below 5 m); the snowline drawn on
-  the terrain, and an ice-thickness colour view; the terrain polishing
-  described in the backlog.
+- **Speed pass** (agreed for after A6). The sea-floor solve, which costs
+  half as much again as the rest of a step when the sea covers much of the
+  map (A3), wants a multigrid solver. The glacier step (A5) and the river
+  sweeps would gain from spreading their per-cell work over the CPU's
+  cores, which larger maps (1024 x 1024 and up) will need anyway.
+- **Climate pass.** Let a global temperature drive the climate instead of
+  setting each piece separately, so a warmer world melts its glaciers
+  faster:
+  - the snowline rising about 150 m per °C, through the atmosphere's
+    lapse rate;
+  - sea level following the ice on land;
+  - rainfall growing about 7% per °C, as warmer air holds more water
+    (Clausius-Clapeyron).
+
+  Scenarios could then give a temperature history (a cooling Cenozoic,
+  ice-age cycles) and let the rest follow.
+- **Display pass.**
+  - Dykes that stand out from the basalt they cut.
+  - A view of thin surface deposits (currently hidden below 5 m).
+  - The snowline drawn on the terrain, and an ice-thickness colour view.
+  - The terrain polishing described in the backlog.
+  - A way to get close: fly freely over the terrain, or walk it in third
+    person at human scale, so its size can be felt as well as seen (the
+    idea comes from city builders that let you walk your own town). It
+    needs the terrain drawn in finer detail close to the camera, and
+    something of known size beside you.
 - **Docs pass.** A short handbook for using the tool: running it, what each
   scenario shows, what every control means physically and its sensible
   range, how to read each colour view, and the pitfalls (grid size, battery
@@ -434,10 +461,6 @@ Agreed to come after the numbered slices.
   no smoothing, ambient light or atmosphere.
 - Lateral tectonic motion: plates and fault blocks moving sideways (A3's
   faults only move up and down).
-- Speed: spread the per-cell work over the CPU's cores, which larger maps
-  (1024 x 1024 and up) will need. A multigrid solver for the sea floor,
-  which costs half as much again as the rest of a step when the sea covers
-  much of the map (A3).
 - A threshold hillslope angle that depends on the rock, so that glacial
   troughs in strong rock keep steep walls (A5).
 - A limit on how much sediment a river can lay on one cell in one step
