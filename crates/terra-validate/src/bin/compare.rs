@@ -4,8 +4,17 @@
 //! zone by zone.
 //!
 //! ```text
-//! cargo run --release -p terra-validate --bin compare -- <escarpment|margin> <size> [seed]
+//! cargo run --release -p terra-validate --bin compare -- <escarpment|margin> <size> [seed] [cap] [lowland]
+//!     [threshold] [creep] [cap-creep] [interior]
 //! ```
+//!
+//! `cap` and `lowland` multiply the erodibility of the escarpment's cap
+//! rocks (the flood basalt and the massive sandstone) and of the weaker
+//! rocks beneath (the mudstones), for calibration; `threshold` sets the
+//! landslide threshold slope, `creep` the hillslope diffusivity (m²/yr),
+//! `cap-creep` the cap rocks' creep multiplier, and `interior` how fast the
+//! interior beyond the inland edge wears down (m/Myr).
+//! The last line of the output sums the run up on one line.
 //!
 //! Ages are millions of years before present on each scenario's clock: the
 //! escarpment scenario starts 150 Ma, the margin (flood basalt to
@@ -63,7 +72,43 @@ fn main() {
     };
     let size: usize = args.get(1).map_or(256, |s| s.parse().expect("size"));
     let seed: u64 = args.get(2).map_or(1, |s| s.parse().expect("seed"));
+    let cap: f64 = args.get(3).map_or(1.0, |s| s.parse().expect("cap multiplier"));
+    let lowland: f64 = args.get(4).map_or(1.0, |s| s.parse().expect("lowland multiplier"));
+    let threshold: Option<f64> = args.get(5).map(|s| s.parse().expect("threshold slope"));
+    let creep: Option<f64> = args.get(6).map(|s| s.parse().expect("hillslope diffusivity"));
+    let cap_creep: Option<f64> = args.get(7).map(|s| s.parse().expect("cap creep multiplier"));
     let mut model = scenario.build(size, size, seed);
+    if let Some(slope) = threshold {
+        model.params.critical_slope = slope;
+        println!("landslide threshold slope {slope}");
+    }
+    if let Some(d) = creep {
+        model.params.diffusivity = d;
+        println!("hillslope diffusivity {d} m²/yr");
+    }
+    if let Some(m) = cap_creep {
+        for material in &mut model.strat.materials {
+            if matches!(material.name.as_str(), "Flood basalt" | "Massive sandstone" | "Dolerite") {
+                material.creep = m;
+            }
+        }
+        println!("cap rocks creep at {m} of that");
+    }
+    if let Some(rate) = args.get(8).map(|s| s.parse::<f64>().expect("interior lowering, m/Myr")) {
+        model.params.inland_lowering = rate / 1.0e6;
+        println!("the interior wears down {rate} m/Myr");
+    }
+    let shown_cap_creep = model.strat.materials.iter().find(|m| m.name == "Flood basalt").map_or(1.0, |m| m.creep);
+    for material in &mut model.strat.materials {
+        match material.name.as_str() {
+            "Flood basalt" | "Massive sandstone" => material.erodibility *= cap,
+            "Red mudstone" | "Mudstone and sandstone" => material.erodibility *= lowland,
+            _ => {}
+        }
+    }
+    if cap != 1.0 || lowland != 1.0 {
+        println!("cap rocks' erodibility x {cap}, the mudstones' x {lowland}");
+    }
     let age = |model: &Model| start - model.time / 1.0e6;
     println!("{} at {size} x {size} cells of {} m, from {start} Ma to the present", scenario.name(), model.grid.dx);
     println!();
@@ -138,16 +183,19 @@ fn main() {
             .min_by(|a, b| (a.0 - age).abs().total_cmp(&(b.0 - age).abs()))
             .copied()
     };
+    let (mut recent, mut total, mut summit, mut low_rate) = (f64::NAN, f64::NAN, f64::NAN, f64::NAN);
     if let Some((then, inland)) = nearest(10.0) {
+        recent = (inland - e.inland) / then;
         println!(
             "escarpment retreat, last {then:.0} Myr            {:8.0} m/Myr     50 to 95 m/Myr (Fleming et al. 1999)",
-            (inland - e.inland) / then
+            recent
         );
     }
     if let Some((then, inland)) = nearest(130.0) {
+        total = (inland - e.inland) / 1000.0;
         println!(
             "escarpment retreat since {then:.0} Ma            {:8.1} km        under 25 km since 130 Ma (van der Beek et al. 2002)",
-            (inland - e.inland) / 1000.0
+            total
         );
     }
     if e.inland < 10_000.0 {
@@ -155,11 +203,11 @@ fn main() {
     }
     if let Some(s) = since(10.0) {
         let plateau = zone(-1.0e9, -5000.0);
-        let rate = median(plateau.iter().map(|&i| s.removed(&model, i) / 10.0).collect());
-        println!("summit and plateau lowering, last 10 Myr   {:8.1} m/Myr     about 6 m/Myr (Fleming et al. 1999)", rate);
-        let lowland = zone(15_000.0, 1.0e9);
-        let rate = median(lowland.iter().map(|&i| s.removed(&model, i) / 10.0).collect());
-        println!("lowland denudation, last 10 Myr            {:8.1} m/Myr     about 10 m/Myr in the Tertiary (Brown et al. 2002)", rate);
+        summit = median(plateau.iter().map(|&i| s.removed(&model, i) / 10.0).collect());
+        println!("summit and plateau lowering, last 10 Myr   {:8.1} m/Myr     about 6 m/Myr (Fleming et al. 1999)", summit);
+        let low = zone(15_000.0, 1.0e9);
+        low_rate = median(low.iter().map(|&i| s.removed(&model, i) / 10.0).collect());
+        println!("lowland denudation, last 10 Myr            {:8.1} m/Myr     about 10 m/Myr in the Tertiary (Brown et al. 2002)", low_rate);
     }
     if let Some(s) = since(91.0) {
         let removed = median(around_crest(30_000.0).iter().map(|&i| s.removed(&model, i)).collect());
@@ -177,4 +225,26 @@ fn main() {
         let removed = median(near_coast.iter().map(|&i| s.removed(&model, i)).collect());
         println!("removed since 130 Ma, within 20 km of coast{:8.2} km        at least 4.5 km (Brown et al. 2002)", removed / 1000.0);
     }
+    let lowland_zone = &report.zones[2];
+    println!();
+    println!(
+        "SUMMARY cap {cap} lowland {lowland} threshold {:.2} creep {:.3} cap-creep {shown_cap_creep} interior {:.0}: \
+         crest {:.0} plateau {:.0} front {:.0} face {:.3} | plateau slope {:.3} relief {:.0} | lowland slope {:.3} \
+         relief {:.0} | retreat {:.0} m/Myr, {:.1} km since 130 Ma | summit {:.1} lowland {:.1} m/Myr",
+        model.params.critical_slope,
+        model.params.diffusivity,
+        model.params.inland_lowering * 1.0e6,
+        e.crest_height,
+        e.plateau,
+        e.below,
+        e.face,
+        report.zones[0].slope.p50,
+        report.zones[0].relief.p50,
+        lowland_zone.slope.p50,
+        lowland_zone.relief.p50,
+        recent,
+        total,
+        summit,
+        low_rate
+    );
 }

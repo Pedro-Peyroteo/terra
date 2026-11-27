@@ -4,7 +4,7 @@ use terra_core::flood::FloodLaw;
 use terra_core::rift::{self, Fault, Rift};
 use terra_core::sea;
 use terra_core::flow::{Flow, Routing};
-use terra_core::model::diffuse;
+use terra_core::model::{diffuse, diffuse_varying};
 use terra_core::{noise, Dyke, Grid, Material, Model, Params, Scenario, Stratigraphy, A0};
 
 fn block(n: usize, slope_exponent: f64, diffusivity: f64) -> Model {
@@ -124,6 +124,44 @@ fn a_basin_without_outlets_drains_to_its_lowest_cell() {
     assert_eq!(outlets, vec![lowest]);
 }
 
+/// Creep that varies from rock to rock: with the same rate everywhere it is
+/// the plain diffusion; with a strong rock creeping at a twentieth of the
+/// rate, slopes on it hardly soften while the rest do, and no volume is
+/// made or lost.
+#[test]
+fn creep_varies_with_the_rock_and_conserves_volume() {
+    let grid = Grid::new(60, 40, 400.0);
+    let n = grid.len();
+    let hills: Vec<f64> = (0..n)
+        .map(|i| {
+            let (x, y) = ((i % 60) as f64, (i / 60) as f64);
+            500.0 + 200.0 * (x * 0.4).sin() * (y * 0.3).cos()
+        })
+        .collect();
+    let fixed = vec![false; n];
+    let (dt, d) = (50_000.0, 0.5);
+    let mut scratch = vec![0.0; n];
+    let (mut plain, mut same) = (hills.clone(), hills.clone());
+    diffuse(&grid, &mut plain, &fixed, d, dt, &mut scratch);
+    diffuse_varying(&grid, &mut same, &fixed, d, &vec![1.0; n], dt, &mut scratch);
+    assert!(plain.iter().zip(&same).all(|(a, b)| (a - b).abs() < 1.0e-9));
+
+    // The west half is strong rock.
+    let factor: Vec<f64> = (0..n).map(|i| if i % 60 < 30 { 0.05 } else { 1.0 }).collect();
+    let mut z = hills.clone();
+    for _ in 0..40 {
+        diffuse_varying(&grid, &mut z, &fixed, d, &factor, dt, &mut scratch);
+    }
+    let volume = |v: &[f64]| v.iter().sum::<f64>();
+    assert!((volume(&z) - volume(&hills)).abs() < 1.0e-6 * volume(&hills));
+    let relief = |v: &[f64], west: bool| {
+        let cells: Vec<f64> = (0..n).filter(|&i| ((i % 60) < 25) == west && (i % 60 < 25 || i % 60 >= 35)).map(|i| v[i]).collect();
+        cells.iter().cloned().fold(f64::MIN, f64::max) - cells.iter().cloned().fold(f64::MAX, f64::min)
+    };
+    assert!(relief(&z, true) > 0.8 * relief(&hills, true), "the strong rock keeps its relief");
+    assert!(relief(&z, false) < 0.5 * relief(&hills, false), "the soft rock loses its");
+}
+
 /// A cosine hill decays as `exp(-D k^2 t)` and its volume never changes.
 #[test]
 fn diffusion_matches_analytic_decay_and_conserves_mass() {
@@ -160,6 +198,8 @@ fn erosion_exhumes_deeper_layers() {
     let plateau = model.grid.idx(20, 32);
     assert_eq!(model.material[plateau], 0, "the plateau starts capped by the top layer");
     let exposed_before = model.material.iter().filter(|&&l| l == deepest).count();
+    // Rivers five times as vigorous, so that 10 Myr cut through the column.
+    model.params.k_scale *= 5.0;
     for _ in 0..200 {
         model.step();
     }
@@ -884,11 +924,16 @@ fn the_escarpment_takes_the_rain_and_shadows_the_plateau() {
             (0..model.grid.len()).filter(|&i| keep(i)).map(|i| model.precipitation[i]).collect();
         cells.iter().sum::<f64>() / cells.len() as f64
     };
-    // The wall is where the land climbs fastest toward the west.
-    let steep = |i: usize| {
+    // The wall is where the land climbs fastest toward the west: the
+    // steepest twentieth of the map's westward climbs.
+    let climb = |i: usize| {
         let x = i % n;
-        x > 0 && x + 1 < n && model.z[i - 1] - model.z[i + 1] > 150.0
+        if x > 0 && x + 1 < n { model.z[i - 1] - model.z[i + 1] } else { f64::MIN }
     };
+    let mut climbs: Vec<f64> = (0..model.grid.len()).map(climb).collect();
+    climbs.sort_by(f64::total_cmp);
+    let cut = climbs[climbs.len() * 95 / 100].max(0.0);
+    let steep = |i: usize| climb(i) > cut;
     let wall = mean_where(&steep);
     let plateau = mean_where(&|i| i % n < n / 3);
     assert!(wall > 1.0, "the wall should be wet: {wall} m/yr");
@@ -1491,7 +1536,8 @@ fn steepest_descent(model: &Model, i: usize) -> f64 {
 #[test]
 fn landslides_conserve_rock() {
     let mut model = Scenario::Escarpment.build(72, 72, 3);
-    model.params.critical_slope = 0.3;
+    // A threshold gentle enough that the wall is sure to fail.
+    model.params.critical_slope = 0.12;
     model.params.deposition = 1.0;
     model.params.isostasy = 0.0;
     model.params.inland_lowering = 0.0;

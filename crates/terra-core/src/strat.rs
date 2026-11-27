@@ -23,16 +23,25 @@ pub struct Material {
     pub density: f64,
     /// Display colour, linear RGB.
     pub color: [f32; 3],
+    /// How readily hillslopes on this material creep, as a multiple of the
+    /// model's hillslope diffusivity: 1 for soil-mantled slopes on soft rock
+    /// and sediment, less for strong rock whose slopes stand steep.
+    pub creep: f64,
 }
 
 impl Material {
     /// A material with the density of average crust; see [`Material::with_density`].
     pub fn new(name: &str, erodibility: f64, color: [f32; 3]) -> Self {
-        Self { name: name.to_string(), erodibility, density: CRUST_DENSITY, color }
+        Self { name: name.to_string(), erodibility, density: CRUST_DENSITY, color, creep: 1.0 }
     }
 
     pub fn with_density(mut self, density: f64) -> Self {
         self.density = density;
+        self
+    }
+
+    pub fn with_creep(mut self, creep: f64) -> Self {
+        self.creep = creep;
         self
     }
 }

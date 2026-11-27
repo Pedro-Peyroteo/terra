@@ -196,7 +196,8 @@ impl Terrain {
             let crest = (behind..=start).max_by(|&a, &b| smooth[a].total_cmp(&smooth[b])).unwrap();
             let coast = (crest..nx).find(|&x| !self.land[y * nx + x]).unwrap_or(nx - 1);
             let mean = |a: usize, b: usize| {
-                let (a, b) = (a.min(nx), b.min(coast.max(a)));
+                let a = a.min(nx);
+                let b = b.min(coast.max(a)).min(nx);
                 if b > a { row[a..b].iter().sum::<f64>() / (b - a) as f64 } else { f64::NAN }
             };
             e.crests.push(crest);

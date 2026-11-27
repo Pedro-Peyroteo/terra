@@ -56,8 +56,15 @@ Drakensberg: the escarpment's position over time, the rock removed since
 present-day landscape zone by zone:
 
 ```text
-cargo run --release -p terra-validate --bin compare -- <escarpment|margin> <size> [seed]
+cargo run --release -p terra-validate --bin compare -- <escarpment|margin> <size> [seed] [cap] [lowland]
+    [threshold] [creep] [cap-creep] [interior]
 ```
+
+The optional settings after the seed override the scenario's, for
+calibration: multipliers on the cap rocks' and the mudstones' erodibility,
+the landslide threshold slope, hillslope creep (m²/yr), the cap rocks'
+creep multiplier and the interior's lowering (m/Myr). The last line of
+the output sums the run up on one line, for sweeps.
 
 The published values and their sources are listed in `src/bin/compare.rs`.
 The margin scenario needs 512 x 512 to keep its escarpment on the map to

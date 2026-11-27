@@ -121,6 +121,44 @@ const MARINE_DIFFUSIVITY: f64 = 300.0;
 /// A plausible choice, for the validation pass to calibrate.
 const WAVE_DEPTH: f64 = 100.0;
 
+/// The Karoo rocks beneath the escarpment's cap, and hillslope creep on the
+/// Karoo scenarios' 400 m cells, fitted to the Drakensberg (validation pass
+/// V5). Against the real escarpment and published rates, the earlier
+/// guesses (0.3e-3 and 0.175e-3, creep 0.01 m²/yr) made a wall that
+/// retreated 400 to 560 m/Myr where the Drakensberg retreats 50 to 95
+/// (Fleming et al. 1999), and a lowland three to five times steeper than
+/// the real one. The retreat follows these rocks, which the escarpment
+/// undercuts, not the cap. They stand for the whole sequence down to the
+/// basement, which in KwaZulu-Natal includes the hard Natal Group sandstone
+/// and granite-gneiss, so they come out more resistant than the basalt.
+/// The creep is an effective value for hillslopes a cell can hold whole,
+/// fifty times the soil creep measured on single slopes (10^-3 to
+/// 10^-2 m²/yr): at 0.01 the ridges between valleys could only come down
+/// by landsliding, and stood near the threshold angle.
+const RED_MUDSTONE: f64 = 0.09e-3;
+const LOWER_KAROO: f64 = 0.0525e-3;
+const KAROO_CREEP: f64 = 0.5;
+/// Strong cap rocks (the flood basalt, the massive sandstone, dolerite)
+/// creep at this share of that: their slopes stand steep, and with them
+/// creeping as fast as the mudstones the plateau and the escarpment's face
+/// were smoothed far beyond the real ones (V5).
+const CAP_CREEP: f64 = 0.02;
+/// How fast the continental interior beyond the inland edge wears down,
+/// m/yr: about 1.7 ± 0.5 km since 78 Ma west of the Lesotho Highlands,
+/// from apatite fission tracks (Brown et al. 2002). At the 3 m/Myr first
+/// guessed for an old interior, the plateau's rivers had almost nothing to
+/// cut down to, and the plateau stayed nearly smooth (V5).
+const KAROO_INTERIOR: f64 = 20.0e-6;
+
+/// Make the strong cap rocks of a Karoo succession creep slowly.
+fn strong_caps(strat: &mut Stratigraphy) {
+    for material in &mut strat.materials {
+        if matches!(material.name.as_str(), "Flood basalt" | "Massive sandstone" | "Dolerite") {
+            material.creep = CAP_CREEP;
+        }
+    }
+}
+
 /// Depth about which a rifting lithosphere necks, m (accuracy pass A6).
 const NECKING_DEPTH: f64 = 10_000.0;
 
@@ -198,17 +236,14 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         }
     }
 
-    // Flat-lying Karoo-style succession, top down. Erodibilities are relative
-    // resistances chosen to be plausible, not measured values. They were
-    // halved when landslides were added (accuracy pass A1): without
-    // landslides the ridges between gorges never came down, and the old
-    // values had been tuned to make up for it. Halved, the wall retreats as
-    // fast as before.
+    // Flat-lying Karoo-style succession, top down. The cap's erodibilities
+    // are plausible relative values; those beneath are fitted to the
+    // Drakensberg (validation pass V5; see `RED_MUDSTONE`).
     let mut strat = Stratigraphy::stack(&[
         ("Flood basalt", 1300.0, 0.075e-3, color::BASALT),
         ("Massive sandstone", 1150.0, 0.05e-3, color::CAVE_SANDSTONE),
-        ("Red mudstone", 800.0, 0.3e-3, color::RED_BEDS),
-        ("Mudstone and sandstone", 0.0, 0.175e-3, color::MUDSTONE),
+        ("Red mudstone", 800.0, RED_MUDSTONE, color::RED_BEDS),
+        ("Mudstone and sandstone", 0.0, LOWER_KAROO, color::MUDSTONE),
     ]);
     for (name, density) in [
         ("Flood basalt", density::BASALT),
@@ -218,17 +253,16 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
     ] {
         strat.set_density(name, density);
     }
+    strong_caps(&mut strat);
 
     let params = Params {
         dt: 50_000.0,
-        diffusivity: 0.01,
+        diffusivity: KAROO_CREEP,
         uplift_rate: 0.0,
         isostasy: 0.8,
         // A plate of moderate strength, as at a rifted continental margin.
         elastic_thickness: 25_000.0,
-        // Measured erosion rates on old continental interiors are a few
-        // metres per million years.
-        inland_lowering: 3.0e-6,
+        inland_lowering: KAROO_INTERIOR,
         deposition: 1.0,
         multiple_flow: true,
         flow_exponent: 1.0,
@@ -293,9 +327,9 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
     // the mudstones. Erodibilities are plausible relative values.
     let materials = vec![
         Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE).with_density(density::SANDSTONE),
-        Material::new("Red mudstone", 0.3e-3, color::RED_BEDS).with_density(density::MUDSTONE),
+        Material::new("Red mudstone", RED_MUDSTONE, color::RED_BEDS).with_density(density::MUDSTONE),
         Material::new("Dolerite", 0.04e-3, color::DOLERITE).with_density(density::DOLERITE),
-        Material::new("Mudstone and sandstone", 0.175e-3, color::MUDSTONE).with_density(density::MUDSTONE),
+        Material::new("Mudstone and sandstone", LOWER_KAROO, color::MUDSTONE).with_density(density::MUDSTONE),
     ];
     let layers = vec![
         Layer { material: 0, base: 600.0 },
@@ -308,10 +342,11 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
     let lava = strat.add_material(
         Material::new("Flood basalt", 0.075e-3, color::BASALT).with_density(density::BASALT),
     );
+    strong_caps(&mut strat);
 
     let params = Params {
         dt: 25_000.0,
-        diffusivity: 0.01,
+        diffusivity: KAROO_CREEP,
         isostasy: 0.8,
         // A plate of moderate strength, as at a rifted continental margin.
         elastic_thickness: 25_000.0,
@@ -374,9 +409,9 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
 fn karoo_rocks() -> (Stratigraphy, u8, u8) {
     let materials = vec![
         Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE).with_density(density::SANDSTONE),
-        Material::new("Red mudstone", 0.3e-3, color::RED_BEDS).with_density(density::MUDSTONE),
+        Material::new("Red mudstone", RED_MUDSTONE, color::RED_BEDS).with_density(density::MUDSTONE),
         Material::new("Dolerite", 0.04e-3, color::DOLERITE).with_density(density::DOLERITE),
-        Material::new("Mudstone and sandstone", 0.175e-3, color::MUDSTONE).with_density(density::MUDSTONE),
+        Material::new("Mudstone and sandstone", LOWER_KAROO, color::MUDSTONE).with_density(density::MUDSTONE),
     ];
     let layers = vec![
         Layer { material: 0, base: 600.0 },
@@ -389,6 +424,7 @@ fn karoo_rocks() -> (Stratigraphy, u8, u8) {
     let lava = strat.add_material(
         Material::new("Flood basalt", 0.075e-3, color::BASALT).with_density(density::BASALT),
     );
+    strong_caps(&mut strat);
     (strat, lava, 2)
 }
 
@@ -418,11 +454,11 @@ fn basalt_to_escarpment(nx: usize, ny: usize, seed: u64) -> Model {
 
     let params = Params {
         dt: 50_000.0,
-        diffusivity: 0.01,
+        diffusivity: KAROO_CREEP,
         // Crust over mantle: 2700 / 3300.
         isostasy: 2700.0 / 3300.0,
         elastic_thickness: 25_000.0,
-        inland_lowering: 3.0e-6,
+        inland_lowering: KAROO_INTERIOR,
         deposition: 1.0,
         multiple_flow: true,
         flow_exponent: 1.0,

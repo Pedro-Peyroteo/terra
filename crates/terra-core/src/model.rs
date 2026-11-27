@@ -422,6 +422,8 @@ pub struct Model {
     /// ice on the coarse grid above it, m.
     ice_slope: Vec<f64>,
     ice_coarse: Vec<f64>,
+    /// Each cell's creep multiplier this step (from its surface material).
+    creep: Vec<f64>,
     /// For each cell in a hollow: the level of the hollow's lip and the
     /// distance to it along the water's path (0 where there is no hollow).
     lip: Vec<f64>,
@@ -554,6 +556,7 @@ impl Model {
             ice_grid: glacier::IceGrid::new(&grid),
             ice_slope: vec![0.0; n],
             ice_coarse: vec![0.0; n],
+            creep: vec![1.0; n],
             lip: vec![0.0; n],
             lip_distance: vec![0.0; n],
             glacial: vec![0.0; n],
@@ -914,11 +917,16 @@ impl Model {
         let cell_area = self.grid.dx * self.grid.dx;
         self.sediment_export = (exported + offshore) * cell_area / dt;
         self.before_creep.copy_from_slice(&self.z);
-        diffuse(
+        // Each cell creeps as its surface material does.
+        for i in 0..n_cells {
+            self.creep[i] = self.strat.materials[self.material[i] as usize].creep;
+        }
+        diffuse_varying(
             &self.grid,
             &mut self.z,
             &self.fixed,
             self.params.diffusivity,
+            &self.creep,
             dt,
             &mut self.erosion_rate, // reused as scratch; overwritten below
         );
@@ -1634,6 +1642,55 @@ fn solve_incision(
         z = next;
     }
     z
+}
+
+/// Linear hillslope diffusion whose diffusivity varies from cell to cell:
+/// `diffusivity` times each cell's `factor`, a link between two cells
+/// taking the mean of theirs, so what one cell loses its neighbour gains.
+/// Explicit with sub-steps for stability. Grid edges are no-flux;
+/// base-level cells are held fixed.
+#[allow(clippy::too_many_arguments)]
+pub fn diffuse_varying(
+    grid: &Grid,
+    z: &mut [f64],
+    fixed: &[bool],
+    diffusivity: f64,
+    factor: &[f64],
+    dt: f64,
+    scratch: &mut [f64],
+) {
+    let highest = factor.iter().cloned().fold(0.0, f64::max);
+    if diffusivity <= 0.0 || highest <= 0.0 {
+        return;
+    }
+    let (nx, ny) = (grid.nx, grid.ny);
+    let total = diffusivity * highest * dt / (grid.dx * grid.dx);
+    let substeps = (total / 0.2).ceil().max(1.0);
+    let r = diffusivity * dt / (grid.dx * grid.dx) / substeps;
+    for _ in 0..substeps as usize {
+        scratch.copy_from_slice(z);
+        for y in 0..ny {
+            let row = y * nx;
+            for x in 0..nx {
+                let i = row + x;
+                if fixed[i] {
+                    continue;
+                }
+                let c = scratch[i];
+                let mut change = 0.0;
+                let neighbours = [
+                    (x > 0).then(|| i - 1),
+                    (x + 1 < nx).then(|| i + 1),
+                    (y > 0).then(|| i - nx),
+                    (y + 1 < ny).then(|| i + nx),
+                ];
+                for j in neighbours.into_iter().flatten() {
+                    change += 0.5 * (factor[i] + factor[j]) * (scratch[j] - c);
+                }
+                z[i] = c + r * change;
+            }
+        }
+    }
 }
 
 /// Linear hillslope diffusion, explicit with sub-steps for stability. Grid

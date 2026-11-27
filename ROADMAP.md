@@ -450,6 +450,107 @@ against known solutions.
     only 3 m/Myr). The interior's drainage to the Atlantic, through the
     Orange River, is beyond the map.
 
+- **Validation pass V5: calibrating to the Drakensberg.** About 25 runs of
+  the escarpment scenario (256 x 256, 150 Ma to the present) varied the
+  rock resistances, the landslide threshold, hillslope creep and the
+  interior's lowering. Each was measured against the real south swath and
+  the published rates (V4). What each mismatch turned out to depend on:
+  - *Retreat is set by the rocks beneath the cap, not the cap.* Making the
+    basalt and the massive sandstone 3.3 times more resistant slowed the
+    wall only from 560 to 520 m/Myr. Rivers undercut the mudstones beneath,
+    and the cap above fails at the landslide threshold, the same for every
+    rock. Three times weaker mudstones sent the escarpment off the map;
+    stronger ones slowed it.
+  - *The lowland's steepness is set by creep, not rock.* With creep at
+    0.01 m²/yr the lowland stayed near the landslide threshold (median
+    slope 0.44) whatever its rock. A 400 m cell holds a whole hillslope,
+    and the ridges between valleys could come down only by landsliding.
+    Creep from 0.05 to 3 m²/yr brought the median from 0.22 to 0.04,
+    against 0.08 in the Drakensberg.
+  - *Creep depends on the rock.* Creep fast enough for the lowland smoothed
+    the basalt plateau and the escarpment's face far beyond the real ones.
+    Materials now carry a creep multiplier (`Material::creep`), and creep
+    varies from cell to cell with each link taking the mean of its two
+    ends, conserving volume (tested). The strong cap rocks creep at a
+    fiftieth of the soft ones' rate.
+  - *The plateau's dissection is set by its base level.* The real Lesotho
+    plateau is cut by the Senqu (Orange) system, whose base level fell as
+    the interior was stripped by 1.7 ± 0.5 km since about 78 Ma (Brown et
+    al. 2002). The scenarios had guessed 3 m/Myr for an old interior, so
+    the plateau's rivers had almost nothing to cut down to. At the
+    measured 20 m/Myr the plateau's relief comes out close to the real
+    one.
+
+  The fit, applied to the three Karoo scenarios:
+  - the mudstones beneath the cap at 0.3 times their old erodibility (red
+    mudstone 0.09e-3, the sequence below 0.0525e-3);
+  - creep 0.5 m²/yr, the cap rocks at a fiftieth of that (0.01 m²/yr);
+  - the interior lowering 20 m/Myr (escarpment and margin; the lava
+    plateau, which covers the eruptions 183 Ma, keeps 3 m/Myr).
+
+  | Escarpment scenario at 0 Ma | Before | Fitted | Drakensberg |
+  |---|---|---|---|
+  | retreat now | 560 m/Myr | 80 m/Myr | 50 to 95 m/Myr |
+  | retreat since 130 Ma | 60 km | 16 km | under 25 km |
+  | face over 10 km | 0.23 | 0.13 | 0.10 |
+  | lowland: median slope | 0.44 | 0.061 | 0.077 |
+  | lowland: median relief | 1.32 km | 0.70 km | 0.56 km |
+  | lowland erosion now | 16 m/Myr | 7 m/Myr | about 10 m/Myr |
+  | plateau: median relief | 0.51 km | 0.85 km | 0.88 km |
+  | plateau: median slope | 0.164 | 0.093 | 0.165 |
+  | summit lowering now | 2.7 m/Myr | 4.7 m/Myr | about 6 m/Myr |
+  | crest | 3.54 km | 2.87 km | 3.08 km |
+  | plateau behind the crest | 3.31 km | 2.12 km | 2.43 km |
+  | land 15 to 35 km in front | 1.07 km | 0.88 km | 1.83 km |
+
+  (The old plateau's slope matched only because the fast retreat had cut
+  gorges deep into it.)
+
+  The fitted mudstones are as resistant as the basalt. They stand for the
+  whole sequence down to the basement, which in KwaZulu-Natal includes the
+  hard Natal Group sandstone and granite-gneiss. The creep for soft rock is
+  an effective value for hillslopes inside a cell, fifty times the soil
+  creep measured on single slopes. Three tests that leaned on the old,
+  faster erosion were made independent of it: rock conservation now uses a
+  gentler landslide threshold so the wall is sure to fail; exhumation uses
+  more vigorous rivers; and the rain-shadow test takes the wall as the
+  steepest twentieth of the map.
+
+  Still off: the land in front of the escarpment (the Little Berg and
+  foothills) is half as high as it should be; the plateau stands low and
+  is smoother than the real one; and the coast's early exhumation is
+  missing (scenarios pass).
+
+  *Held out:* the margin scenario on a 205 km map (512 x 512, about
+  30 minutes) against the north swath, neither used in fitting:
+
+  | Margin, 512 x 512, at 0 Ma | Before (V4) | Fitted | North swath |
+  |---|---|---|---|
+  | crest | 3.06 km | 3.08 km | 3.13 km |
+  | plateau behind the crest | 2.39 km | 2.23 km | 2.41 km |
+  | lowland: median slope | 0.25 | 0.082 | 0.075 |
+  | retreat since 130 Ma | 45 km | 18 km | under 25 km |
+  | retreat now | about 450 m/Myr | 123 m/Myr | 50 to 95 m/Myr |
+  | face over 10 km | 0.17 | 0.16 | 0.12 |
+  | lowland: median relief | 1.01 km | 0.97 km | 0.53 km |
+  | plateau: median slope, relief | 0.138, 870 m | 0.052, 546 m | 0.164, 869 m |
+  | land 15 to 35 km in front | 1.04 km | 0.63 km | 1.71 km |
+  | summit lowering now | 1.7 m/Myr | 1.3 m/Myr | about 6 m/Myr |
+  | removed since 91 Ma, 30 km seaward | 2.6 km | 1.3 km | 3.1 ± 1.2 km |
+  | removed since 78 Ma far inland | 0.1 km | 0.1 km | 1.7 ± 0.5 km |
+
+  The fit holds out of sample for the escarpment's height, its retreat
+  and the lowland's gradient. The plateau's dissection does not. On the
+  wider map the plateau runs 94 km behind the crest, and the interior's
+  falling base level has not worked that far into the basalt since the
+  Cretaceous. On the 102 km map the same settings dissect it (median
+  slope 0.19) and strip 1.5 km inland since 78 Ma. The land in front of
+  the escarpment is still too low, and the early exhumation seaward of
+  it and at the coast is missing. These point to missing history, not to
+  settings left to tune: how the interior's base level fell (fastest in
+  the Late Cretaceous), and a high coastal flank early on. They go to the
+  scenarios pass.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -624,11 +725,27 @@ Agreed to come after the numbered slices.
     Drakensberg swath, zone by zone (plateau, escarpment, lowland), and
     against published denudation and retreat rates from cosmogenic
     nuclides and thermochronology, to be looked up and cited then.
-  - **V5. Calibrating.** Adjust the guessed settings (rock resistances,
-    the erosion threshold and flood variability, the rain model's storm
-    time) within plausible ranges to fit, using few settings and checking
-    against a second swath that was not used for the fit. Record what fits
-    and what still does not.
+  - **V5. Calibrating** (done; see Done). Fit the rock resistances to what
+    V4 found, with as few settings as will do.
+    - *Settings:* two multipliers on erodibility, one for the escarpment's
+      cap rocks (the flood basalt and the massive sandstone) and one for
+      the weaker mudstones beneath. By the stream-power law a knickpoint
+      such as an escarpment's lip wears back at a rate set by the rock it
+      cuts at the lip, so retreat should follow the cap; at a given
+      erosion rate a channel's slope goes as the inverse of its rock's
+      erodibility, so the lowland's steepness should follow the mudstones.
+    - *Targets:* retreat now (50 to 95 m/Myr) and since 130 Ma (under
+      25 km); the lowland's median slope (0.08) and relief (0.56 km); the
+      face (0.10); the land in front (1.8 km); the crest (3.1 km) and
+      plateau (2.4 km); lowland erosion (about 10 m/Myr) and summit
+      lowering (about 6 m/Myr).
+    - *Method:* sweep the two on the escarpment scenario at 256 x 256
+      (about five minutes to the present), which shares the rocks with
+      the margin; then check the chosen pair once on the margin at
+      512 x 512, against the north swath, which was not used to fit.
+    - *Not here:* the missing early exhumation of the coast and interior
+      needs new scenario elements (a higher early flank, a falling
+      interior base level), not tuning; it goes to the scenarios pass.
   - **V6 (later).** The same for the glaciated range, against a glaciated
     landscape (Norway or Patagonia), which needs another download.
   - *Review.*
@@ -654,7 +771,12 @@ Agreed to come after the numbered slices.
     cannot (A6).
 - **Scenarios pass.** More starting points, each with its settings taken
   from published values (uplift rates, rock types, climate) and cited in
-  the scenario. Candidates, some needing accuracy-pass work first:
+  the scenario. The Drakensberg scenarios first need two pieces of
+  history that validation (V5) found missing: an interior base level that
+  falls fastest in the Late Cretaceous (1.7 ± 0.5 km since 78 Ma west of
+  Lesotho; Brown et al. 2002), and a high coastal flank early on (at least
+  4.5 km removed near the coast since breakup). Candidates, some needing
+  accuracy-pass work first:
   - an old range wearing down after uplift stops (Appalachian-style);
   - a layered plateau cut by a river whose base level falls (Colorado
     Plateau-style canyons);
@@ -743,9 +865,12 @@ Agreed to come after the numbered slices.
 
 ## Known limitations
 
-- Rock resistances in the scenarios are plausible relative values, tuned so
-  erosion rates fall in a realistic range. They are not measurements. The
-  escarpment's and lava plateau's were halved when landslides were added.
+- Rock resistances in the scenarios are plausible relative values, not
+  measurements. The Karoo rocks beneath the escarpment's cap, hillslope
+  creep and the interior's lowering were fitted to the Drakensberg (V5):
+  they are effective values for this model at 400 m cells, and the soft
+  rocks' creep is fifty times what is measured on single slopes. The
+  mountain belt's and glaciated range's rocks are still guesses (V6).
 - Hillslopes (A1): a landslide happens within a step and drops its debris
   into the river system at the failed cell; there is no runout, deposit or
   dammed lake. The threshold angle applies between neighbouring cells
