@@ -333,6 +333,16 @@ against known solutions.
   surroundings, a test that fails without the fix. The escarpment is
   unchanged (mean 1885 m at 30 Myr).
 
+- **Validation pass V2: reading real terrain.** A new crate,
+  `terra-validate`, reads the Copernicus DEM's GeoTIFF tiles (with the
+  pure-Rust `tiff` crate) and grids them as the model grids its maps.
+  Tested on the data: the tiles' highest point is Thabana Ntlenyana in
+  Lesotho, southern Africa's highest, where it should be; and a strip
+  along 29.3°S crosses the highlands at over 2 km to the escarpment's
+  crest near 3 km about 140 km east of 28°E, then falls through the
+  midlands to the sea. In the data the escarpment stands about 180 km from
+  the coast at that latitude.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -483,13 +493,14 @@ Agreed to come after the numbered slices.
   the Drakensberg first, and calibrate the settings that are guesses.
   - **V1. No more sediment spikes** (done), which would have spoiled the
     statistics.
-  - **V2. Reading real terrain.** The Copernicus DEM at 90 m (GLO-90, free
-    with attribution), eight 1° tiles from 28 to 32°E and 30 to 28°S: the
-    Lesotho highlands, the escarpment and the KwaZulu-Natal coast, about
-    37 MB. Kept out of git in `data/`, with its source and attribution
-    noted. A small reader turns the GeoTIFF tiles into a grid at the
-    model's cell size (400 m for the escarpment scenarios), on a local flat
-    projection, which is accurate to well under 1% over this region.
+  - **V2. Reading real terrain** (done). The Copernicus DEM at 90 m
+    (GLO-90, free with attribution), eight 1° tiles from 28 to 32°E and 30
+    to 28°S: the Lesotho highlands, the escarpment and the KwaZulu-Natal
+    coast, about 37 MB. Kept out of git in `data/`; its source,
+    attribution and how to fetch it are in `crates/terra-validate`. A
+    reader there turns the GeoTIFF tiles into a grid at the model's cell
+    size (400 m for the escarpment scenarios), laying each row out at its
+    own latitude so distances are true along rows and columns.
   - **V3. Measuring terrain.** One code path for real terrain and model
     output, so they are measured alike:
     - the spread of elevations (hypsometry);

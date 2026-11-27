@@ -1,0 +1,9 @@
+[package]
+name = "terra-validate"
+edition.workspace = true
+version.workspace = true
+description = "Comparing the model with real terrain: reading elevation data and measuring landscapes"
+
+[dependencies]
+# Pure-Rust TIFF decoding, for the Copernicus elevation tiles.
+tiff = "0.9.1"

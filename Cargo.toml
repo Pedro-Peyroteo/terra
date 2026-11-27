@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/terra-core", "crates/terra-view"]
+members = ["crates/terra-core", "crates/terra-view", "crates/terra-validate"]
 
 [workspace.package]
 edition = "2021"

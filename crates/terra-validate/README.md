@@ -1,0 +1,35 @@
+# terra-validate
+
+Comparing the model with real terrain (the validation pass in
+`ROADMAP.md`): reading elevation data, gridding it as the model grids its
+maps, and measuring landscapes, real and modelled, with the same code.
+
+## Elevation data
+
+The Drakensberg comparison uses the Copernicus DEM at 90 m (GLO-90), from
+the AWS Open Data registry (`copernicus-dem-90m` bucket). It is not kept in
+git: put the tiles in `data/copernicus-glo90/` at the workspace root. Tests
+that need them skip themselves when the folder is missing.
+
+The eight tiles, one degree on a side and named for their south-west
+corner, cover 28 to 32°E and 30 to 28°S: the northern Lesotho highlands,
+the Drakensberg escarpment, the KwaZulu-Natal midlands and the coast
+(about 37 MB in all).
+
+```text
+https://copernicus-dem-90m.s3.amazonaws.com/<name>/<name>.tif
+<name> = Copernicus_DSM_COG_30_<S30|S29>_00_<E028|E029|E030|E031>_00_DEM
+```
+
+Each is a GeoTIFF of 1200 x 1200 32-bit elevations (3 arc-seconds),
+compressed with deflate and the floating-point predictor; its georeference
+is the model tie point and pixel scale tags.
+
+Attribution, as the licence requires: produced using Copernicus WorldDEM-90
+© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018,
+provided under COPERNICUS by the European Union and ESA; all rights
+reserved.
+
+The Copernicus DEM is a surface model: it includes trees and buildings,
+which in this region add at most a few metres, far below the model's
+400 m cells.
