@@ -87,6 +87,9 @@ pub struct Marine {
     base: Vec<[f64; 4]>,
     links: Vec<[f64; 4]>,
     limiter: Vec<f64>,
+    /// The cells from the highest estimate down, as the last pass left
+    /// them.
+    order: Vec<u32>,
     diagonal: Vec<f64>,
     rhs: Vec<f64>,
     x: Vec<f64>,
@@ -124,6 +127,7 @@ impl Marine {
             base: Vec::new(),
             links: Vec::new(),
             limiter: Vec::new(),
+            order: Vec::new(),
             diagonal: Vec::new(),
             rhs: Vec::new(),
             x: Vec::new(),
@@ -217,6 +221,8 @@ impl Marine {
         self.x.extend(self.cells.iter().map(|&c| z[c as usize] + supply[c as usize]));
         self.limiter.clear();
         self.limiter.resize(m, 1.0);
+        self.order.clear();
+        self.order.extend(0..m as u32);
         self.resize(m);
         self.iterations = 0;
         self.passes = 0;
@@ -266,7 +272,9 @@ impl Marine {
                     }
                 } else {
                     let l = l as usize;
-                    let upper = if self.x[k] >= self.x[l] { k } else { l };
+                    // Ties go to the lower index, so both ends agree on
+                    // which is higher and the matrix stays symmetric.
+                    let upper = if self.x[k] > self.x[l] || (self.x[k] == self.x[l] && k < l) { k } else { l };
                     links[s] = self.base[k][s] * self.limiter[upper];
                 }
             }
@@ -334,19 +342,24 @@ impl Marine {
         }
     }
 
-    /// Shrink the limiter of every cell that sent out more than it had: its
+    /// Tighten the limiter of every cell that sent out more than it had: its
     /// cover, its supply and what flowed into it. Cells are taken from the
     /// highest down, so each knows what its upslope neighbours may now send
     /// it, and a limit reaches the foot of a long slope in one sweep.
     /// Returns the most any cell sent beyond what it had, m.
     fn tighten(&mut self, z: &[f64], open: &[bool], supply: &[f64], cover: &[f64]) -> f64 {
-        let mut order: Vec<u32> = (0..self.cells.len() as u32).collect();
-        order.sort_unstable_by(|&a, &b| self.x[b as usize].total_cmp(&self.x[a as usize]));
+        // Highest first, ties by index. The estimates move little from one
+        // pass to the next, so the last pass's order is nearly sorted already,
+        // which a stable sort runs through in about one sweep.
+        let mut order = std::mem::take(&mut self.order);
+        let x = &self.x;
+        order.sort_by(|&a, &b| x[b as usize].total_cmp(&x[a as usize]).then(a.cmp(&b)));
         let mut worst: f64 = 0.0;
         for &k in &order {
             let k = k as usize;
             let c = self.cells[k] as usize;
-            let (mut sent, mut received) = (0.0, 0.0);
+            // What the cell would send if free, and what it receives.
+            let (mut free, mut received) = (0.0, 0.0);
             for s in 0..4 {
                 let base = self.base[k][s];
                 if base == 0.0 {
@@ -357,7 +370,7 @@ impl Marine {
                     NONE => {
                         let j = self.near_cell[k][s] as usize;
                         if open[j] {
-                            sent += base * self.limiter[k] * (self.x[k] - z[j]).max(0.0);
+                            free += base * (self.x[k] - z[j]).max(0.0);
                         }
                     }
                     l => {
@@ -366,7 +379,7 @@ impl Marine {
                         let l = l as usize;
                         let drop = self.x[k] - self.x[l];
                         if drop >= 0.0 {
-                            sent += base * self.limiter[k] * drop;
+                            free += base * drop;
                         } else {
                             received -= base * self.limiter[l] * drop;
                         }
@@ -374,6 +387,7 @@ impl Marine {
                 }
             }
             let had = cover[c].max(0.0) + supply[c] + received;
+            let sent = self.limiter[k] * free;
             if sent <= had * (1.0 + 1.0e-9) + 1.0e-12 {
                 continue;
             }
@@ -410,8 +424,13 @@ impl Marine {
             }
             let had = cover[c].max(0.0) + supply[c] + received;
             let fitted = if per_unit > 0.0 { had / per_unit } else { 0.0 };
-            self.limiter[k] = (self.limiter[k] * had / sent).min(fitted);
+            // Only ever tighter: where its rock would let it send more than
+            // this estimate says, the cell is limited no further (a limit
+            // above what it had would let it send more than its slope
+            // allows, and one far above it would ruin the solve).
+            self.limiter[k] = (self.limiter[k] * had / sent).min(fitted).min(self.limiter[k]);
         }
+        self.order = order;
         worst
     }
 
@@ -667,6 +686,8 @@ mod tests {
         let mut z = floor.clone();
         let out = marine.step(&grid, &mut z, &sea, &open, &supply, &vec![0.0; n], &vec![1.0; n], 100.0);
         assert_eq!(out, 0.0);
+        let limited = |marine: &Marine| marine.limiter.iter().all(|l| (0.0..=1.0).contains(l));
+        assert!(limited(&marine), "a limiter outside 0 to 1: {:?}", marine.limiter);
         for i in 0..n {
             assert!((z[i] - floor[i]).abs() < 1.0e-9, "bare rock moved at cell {i}");
         }
@@ -676,11 +697,43 @@ mod tests {
         let mut z: Vec<f64> = floor.iter().map(|f| f + 5.0).collect();
         let before = z.clone();
         let out = marine.step(&grid, &mut z, &sea, &open, &supply, &cover, &vec![1.0; n], 100.0);
+        assert!(limited(&marine), "a limiter outside 0 to 1: {:?}", marine.limiter);
         let change: f64 = (0..n).filter(|&i| !open[i]).map(|i| z[i] - before[i]).sum();
         assert!(out > 0.0, "sediment should reach the open ocean");
         assert!((change + out).abs() < 1.0e-8 * out, "conserved: change {change}, out {out}");
         let worst = (0..n).filter(|&i| !open[i]).map(|i| floor[i] - z[i]).fold(0.0, f64::max);
         assert!(worst < 0.5, "rock worn {worst} m below the sediment");
         assert!(marine.rock_removed < 0.05 * 5.0 * n as f64, "rock removed: {}", marine.rock_removed);
+    }
+
+    /// Each link's conductance is the same seen from either end, also where
+    /// the two estimates are exactly level: a tie once let each end take
+    /// itself for the higher, which broke the symmetry the solve needs.
+    #[test]
+    fn links_are_the_same_from_either_end() {
+        let grid = Grid::new(12, 6, 400.0);
+        let n = grid.len();
+        let sea = vec![true; n];
+        let open: Vec<bool> = (0..n).map(|i| i % 12 == 11).collect();
+        // Terraces three cells wide, stepping down to the open ocean.
+        let terrace = |c: usize| -50.0 - 10.0 * ((c % 12) / 3) as f64;
+        let mut z: Vec<f64> = (0..n).map(terrace).collect();
+        let mut marine = Marine::new(n);
+        marine.step(&grid, &mut z, &sea, &open, &vec![0.0; n], &vec![1.0; n], &vec![1.0; n], 50.0);
+        // Level estimates across each terrace, limiters varying cell by cell.
+        let m = marine.cells.len();
+        marine.x = (0..m).map(|k| terrace(marine.cells[k] as usize)).collect();
+        marine.limiter = (0..m).map(|k| 0.1 + 0.2 * (k % 5) as f64).collect();
+        let z: Vec<f64> = (0..n).map(terrace).collect();
+        marine.link(&z, &open);
+        for k in 0..m {
+            for s in 0..4 {
+                let l = marine.near[k][s];
+                if l != NONE {
+                    let (here, there) = (marine.links[k][s], marine.links[l as usize][s ^ 1]);
+                    assert_eq!(here, there, "link {k}-{l}: {here} one way, {there} the other");
+                }
+            }
+        }
     }
 }

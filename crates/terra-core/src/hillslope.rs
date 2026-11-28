@@ -56,6 +56,13 @@ impl Landslides {
     /// (rise over run), keeping every cell as high as that allows. `fixed`
     /// cells never move but still hold up their neighbours. The depth
     /// removed from each cell is written to `removed`.
+    ///
+    /// Cells are settled from the lowest up, each lowering any neighbour
+    /// standing more than the threshold above it. Only a cell at the foot
+    /// of a link already too steep, or one that has just been lowered, can
+    /// lower a neighbour, so the queue starts from those feet alone and
+    /// reaches only the cells it lowers: the same result as settling every
+    /// cell, at a fraction of the cost where few slopes fail.
     pub fn trim(
         &mut self,
         grid: &Grid,
@@ -71,8 +78,19 @@ impl Landslides {
         let (nx, ny) = (grid.nx as i32, grid.ny as i32);
         self.done.fill(false);
         self.heap.clear();
-        for (i, &h) in z.iter().enumerate() {
-            self.heap.push(Low { z: h, i: i as u32 });
+        for c in 0..z.len() {
+            let (cx, cy) = ((c as i32) % nx, (c as i32) / nx);
+            let foot = NEIGHBOURS.iter().any(|&(dx, dy, len, _)| {
+                let (x, y) = (cx + dx, cy + dy);
+                if x < 0 || y < 0 || x >= nx || y >= ny {
+                    return false;
+                }
+                let j = (y * nx + x) as usize;
+                !fixed[j] && z[j] > z[c] + critical * len * grid.dx
+            });
+            if foot {
+                self.heap.push(Low { z: z[c], i: c as u32 });
+            }
         }
         while let Some(Low { z: level, i }) = self.heap.pop() {
             let c = i as usize;
@@ -129,6 +147,61 @@ pub fn texture(grid: &Grid, strength: f64, scale: f64, seed: u64) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plain algorithm, settling every cell from the lowest up: the
+    /// reference the seeded one must match.
+    fn trim_everywhere(grid: &Grid, z: &mut [f64], fixed: &[bool], critical: f64) {
+        let (nx, ny) = (grid.nx as i32, grid.ny as i32);
+        let mut done = vec![false; z.len()];
+        let mut heap: BinaryHeap<Low> = z.iter().enumerate().map(|(i, &h)| Low { z: h, i: i as u32 }).collect();
+        while let Some(Low { z: level, i }) = heap.pop() {
+            let c = i as usize;
+            if done[c] || level > z[c] {
+                continue;
+            }
+            done[c] = true;
+            let (cx, cy) = ((c as i32) % nx, (c as i32) / nx);
+            for &(dx, dy, len, _) in &NEIGHBOURS {
+                let (x, y) = (cx + dx, cy + dy);
+                if x < 0 || y < 0 || x >= nx || y >= ny {
+                    continue;
+                }
+                let j = (y * nx + x) as usize;
+                if done[j] || fixed[j] {
+                    continue;
+                }
+                let highest = level + critical * len * grid.dx;
+                if highest < z[j] {
+                    z[j] = highest;
+                    heap.push(Low { z: highest, i: j as u32 });
+                }
+            }
+        }
+    }
+
+    /// Starting only from the feet of steep links gives exactly what
+    /// settling every cell gives, on rough ground with some cells fixed.
+    #[test]
+    fn starting_from_steep_links_matches_settling_every_cell() {
+        let grid = Grid::new(80, 60, 100.0);
+        let n = grid.len();
+        let rough: Vec<f64> = (0..n)
+            .map(|i| {
+                let (x, y) = ((i % 80) as f64, (i / 80) as f64);
+                600.0 * noise::fbm(x / 15.0, y / 15.0, 5, 9) + 40.0 * noise::white(i % 80, i / 80, 3)
+            })
+            .collect();
+        let fixed: Vec<bool> = (0..n).map(|i| i % 80 == 0 || i / 80 == 59).collect();
+        for critical in [0.3, 0.65, 2.0] {
+            let mut reference = rough.clone();
+            trim_everywhere(&grid, &mut reference, &fixed, critical);
+            let mut z = rough.clone();
+            let mut removed = vec![0.0; n];
+            Landslides::new(n).trim(&grid, &mut z, &fixed, critical, &mut removed);
+            assert_eq!(z, reference, "threshold {critical}");
+            assert!(z.iter().zip(&rough).zip(&removed).all(|((a, b), r)| (b - a - r).abs() < 1.0e-9));
+        }
+    }
 
     /// No slope steeper than `critical`, except down from a fixed cell,
     /// which landslides cannot lower.

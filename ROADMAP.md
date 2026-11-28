@@ -697,7 +697,7 @@ Agreed to come after the numbered slices.
         as observed at rifted margins; much more would mean the load is
         overstated.
       - Thermal subsidence stays local (an approximation to state).
-- **Validation pass** (in progress). Compare the model with real terrain,
+- **Validation pass** (done: V1 to V5; V6 later). Compare the model with real terrain,
   the Drakensberg first, and calibrate the settings that are guesses.
   - **V1. No more sediment spikes** (done), which would have spoiled the
     statistics.
@@ -760,15 +760,98 @@ Agreed to come after the numbered slices.
     - Steepness and concavity depend on how flow is routed and on the cell
       size, which is why both sides are measured with the same code at the
       same resolution.
-- **Speed pass** (after validation).
-  - A multigrid solver for the sea floor, which costs half as much again
-    as the rest of a step when the sea covers much of the map (A3).
-  - Spreading the glacier step's (A5) and the river sweeps' per-cell work
-    over the CPU's cores.
-  - Together these are what bigger maps (1024 x 1024 and up) need. With
-    the map's size chosen apart from its resolution (feature pass) they
-    let the margin scenario hold its whole 183 Myr, which a 102 km map
-    cannot (A6).
+- **Speed pass** (in progress). Measured first, per phase of a step, in
+  ms (16 cores available, one used):
+
+  | | Step | Largest parts |
+  |---|---|---|
+  | escarpment, 256 | 50 | rivers 25, flow routing 11, landslides 7 |
+  | margin, 256 | 106 | sea floor 48, rivers 21, routing 9, landslides 7 |
+  | glaciated range, 256 | 124 | rivers 42, sea floor 35, glaciers 19, routing 11 |
+  | margin, 512 | 596 | sea floor 334, rivers 109, landslides 46, routing 37 |
+
+  Done so far:
+  - **S1. Landslides from the steep links only** (done). The priority
+    queue starts only from cells at the foot of a link steeper than the
+    threshold, and reaches only the cells it lowers. The result is exactly
+    that of settling every cell (a test compares the two at three
+    thresholds). Landslides went from 7 ms a step to under 1 at
+    256 x 256, and the escarpment's step from 50 ms to 43.
+  - **Two faults in the sea-floor solver, found and fixed.** The warm
+    start below exposed both. Whether either struck the scenarios before
+    is not known, but either could:
+    - A limiter could be raised within a pass, even far above 1. The
+      limit fitted to a cell sitting on its rock could exceed the one it
+      was tightening, and the smaller of two values both above 1 is still
+      above 1. Such a cell sends more down its slope than the slope
+      allows, and one far above 1 ruins the solve: heights turned to NaN
+      within a few steps when the limiters were started from the last
+      step's. Limiters now only ever tighten within a step.
+    - Where two neighbouring sea cells' estimates were exactly level, each
+      took itself for the higher, so their link had one conductance one
+      way and another the other. The matrix lost its symmetry, and
+      conjugate gradients stalled at its cap of 20,000 iterations. Ties
+      now go to the lower index.
+    - A test for each.
+  - *Tried and dropped: starting the limiters from the last step's.* The
+    same few bare slopes are limited step after step, so this looked like
+    it would save passes. Made correct, it did not:
+    - With limiters free to loosen within a step, the passes oscillate:
+      each cell's estimate of what it receives assumes neighbours that are
+      about to move.
+    - With limits carried over only for cells still bare, loosening only
+      between steps, the margin still took all eight passes, and wore away
+      0.15 to 0.6 m of rock a step instead of 0.001 to 0.01.
+  - Each pass sorts the sea cells by height starting from the last pass's
+    order, which a stable sort runs through quickly. It saved little: the
+    rest of a limiter pass is memory access scattered by going down the
+    slopes in height order.
+
+  What the measurements changed:
+  - *The sea floor (S2).* At 512 x 512 it takes 340 ms:
+    - 273 in conjugate gradients: 255 iterations in 8 passes, about 1 ms
+      each over 103,000 sea cells;
+    - 53 in the limiter passes, and 16 setting up.
+
+    Iterations grow only about twice when the map grows four times (117
+    at 256, 211 to 255 at 512), so multigrid alone would save perhaps a
+    quarter at 512. The cost is the work in each iteration, which is what
+    cores can share.
+  - *Rivers basin by basin (S3) cannot work with shared flow.* Every
+    ridge cell sends water down both sides of its divide, so the drainage
+    is one connected network: one basin holds 88 to 100% of the land in
+    every scenario.
+    - Going wavefront by wavefront would also be exact: each cell once all
+      the cells below it are done. But at 256 x 256 there are 160 to 480
+      wavefronts, about 140 to 280 cells wide on average, and 1083 at 512:
+      far too narrow to share across cores.
+    - So the sweeps stay on one core: 94 ms of the rivers' 145 at 512 (on
+      the escarpment). Setting the cells up (42 ms) and recording the
+      result (10) can be shared.
+    - With flow routing's priority queue (37 ms), about 130 ms of a step
+      at 512 stays on one core.
+
+  Revised plan, for review:
+  - **S2. The sea floor on all cores.** Conjugate gradients with the sea
+    split into fixed blocks of rows, each with its own incomplete-Cholesky
+    factor (block Jacobi), and the products and sums spread over the
+    cores. The blocks are fixed by the map, not the number of cores, so
+    results do not depend on the machine. Within solver tolerance.
+    Multigrid only if the iterations then dominate.
+  - **S3. River set-up and recording on all cores.** Exact.
+  - **S4. Per-cell loops on all cores** (the column snapshot, uplift,
+    creep, isostasy, the surface update). Exact, except sums, which are
+    taken over fixed blocks in a fixed order so runs stay reproducible
+    whatever the number of cores.
+  - All three use `rayon`, a new dependency (with `rayon-core` and three
+    `crossbeam` crates), fetched from crates.io.
+  - *Review.*
+    - Results are checked against a bit-for-bit record of all six
+      scenarios.
+    - Speed-ups are measured on the same runs as above.
+    - The target, the margin at 512 x 512 under 200 ms a step, is now
+      borderline, because of the 130 ms that stays on one core.
+
 - **Drakensberg refinement pass** (agreed for after the speed pass, which
   makes the 512 x 512 margin runs it needs cheaper). What validation (V5)
   left off, all of it history the scenarios lack rather than settings left
@@ -872,6 +955,21 @@ Agreed to come after the numbered slices.
   along those lines instead of from its inlets outward as a delta. Seen
   on the lava plateau, where lava dams many valleys (lakes cover 18% of the
   map at 0.95 Myr).
+- Glacial pits on the glaciated range's southern shelf. At the glacial
+  maximum, around 440 to 455 kyr with the sea 113 to 119 m down, the ice
+  spreads onto the shelf near the south edge (5 to 10 cells in). Within
+  the 5 kyr step in which it arrives, it cuts pockets 280 to 735 m deep
+  into a floor that stood near sea level: one cell went from -82 to
+  -817 m under 247 m of ice. They are pockets, not troughs, with
+  neighbours hundreds of metres shallower.
+  - That is 56 to 147 mm/yr, against 10 to 100 mm/yr under the large, fast
+    glaciers of south-east Alaska, the fastest glacial erosion measured
+    (Hallet et al. 1996).
+  - The rivers fill the pockets again once the ice retreats.
+  - To check: the step being long next to how fast the ice advances; a
+    fixed edge, where there may be no lip to climb (what limits
+    overdeepening, A5); and soft shelf sediment.
+  - Seen during the speed pass; there before it.
 - Painting uplift and rock with the mouse.
 - Recording time-lapses; saving and loading runs.
 
