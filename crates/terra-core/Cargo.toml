@@ -8,6 +8,7 @@ description = "Landscape evolution model: stream-power incision, hillslope diffu
 # Pure-Rust maths functions. The GNU toolchain on Windows links a C library
 # whose ln, exp and pow are about ten times slower than usual.
 libm = "0.2"
+rayon = "1"
 
 [dev-dependencies]
 png = "0.17"

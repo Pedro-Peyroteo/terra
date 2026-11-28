@@ -38,6 +38,9 @@
 //! removes is reported. The open ocean is never a source of sediment.
 
 use crate::{maths, Grid};
+use rayon::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::sync::OnceLock;
 
 /// Share of the shallow-water spreading rate that remains far below wave
 /// base, where gravity flows and bottom currents still move sediment, but
@@ -69,6 +72,32 @@ const MAX_ITERATIONS: usize = 20_000;
 /// no more once no cell sends more than `SLACK` beyond what it has.
 const LIMITER_PASSES: usize = 8;
 const SLACK: f64 = 0.01;
+/// About this many unknowns to a block of the preconditioner. Each block,
+/// a run of unknowns in grid order, is factored as if the rest of the sea
+/// were not there, so blocks can be swept on separate cores; larger blocks
+/// precondition better.
+const BLOCK: usize = 4096;
+/// Unknowns to a chunk when the solve's loops are shared between cores.
+/// Sums are taken chunk by chunk and the chunks' sums added in order, so
+/// the result does not depend on how many cores share the work.
+const CHUNK: usize = 2048;
+/// The solve is held back by how fast memory can be read, not by the
+/// cores, so it runs on a pool of at most this many threads of its own. On
+/// the laptop it was measured on (8 cores, two memory channels) it ran
+/// fastest on 4 to 6 threads, 1.6 to 2.4 times faster than on one, and
+/// slower again on more. The result does not depend on it.
+const SOLVE_THREADS: usize = 4;
+
+fn solve_pool() -> &'static ThreadPool {
+    static POOL: OnceLock<ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        ThreadPoolBuilder::new()
+            .num_threads(SOLVE_THREADS.min(rayon::current_num_threads()))
+            .thread_name(|i| format!("sea floor {i}"))
+            .build()
+            .expect("threads for the sea floor")
+    })
+}
 
 /// Scratch space for the marine step, reusable from step to step.
 pub struct Marine {
@@ -87,6 +116,9 @@ pub struct Marine {
     base: Vec<[f64; 4]>,
     links: Vec<[f64; 4]>,
     limiter: Vec<f64>,
+    /// Where each block of the preconditioner starts among the unknowns,
+    /// and, last, the number of unknowns.
+    blocks: Vec<usize>,
     /// The cells from the highest estimate down, as the last pass left
     /// them.
     order: Vec<u32>,
@@ -127,6 +159,7 @@ impl Marine {
             base: Vec::new(),
             links: Vec::new(),
             limiter: Vec::new(),
+            blocks: Vec::new(),
             order: Vec::new(),
             diagonal: Vec::new(),
             rhs: Vec::new(),
@@ -183,6 +216,9 @@ impl Marine {
         if m == 0 {
             return out;
         }
+        let count = m.div_ceil(BLOCK);
+        self.blocks.clear();
+        self.blocks.extend((0..=count).map(|b| b * m / count));
         self.near.clear();
         self.near_cell.clear();
         self.base.clear();
@@ -226,15 +262,17 @@ impl Marine {
         self.resize(m);
         self.iterations = 0;
         self.passes = 0;
-        for pass in 0..LIMITER_PASSES {
-            self.passes += 1;
-            self.link(z, open);
-            self.solve(z, sea, supply);
-            let excess = self.tighten(z, open, supply, cover);
-            if pass + 1 == LIMITER_PASSES || excess <= SLACK {
-                break;
+        solve_pool().install(|| {
+            for pass in 0..LIMITER_PASSES {
+                self.passes += 1;
+                self.link(z, open);
+                self.solve(z, sea, supply);
+                let excess = self.tighten(z, open, supply, cover);
+                if pass + 1 == LIMITER_PASSES || excess <= SLACK {
+                    break;
+                }
             }
-        }
+        });
         for (k, &c) in self.cells.iter().enumerate() {
             let c = c as usize;
             let floor = z[c] - cover[c];
@@ -258,28 +296,28 @@ impl Marine {
     /// from the open ocean carries nothing.
     fn link(&mut self, z: &[f64], open: &[bool]) {
         self.links.clear();
-        for k in 0..self.cells.len() {
-            let mut links = [0.0; 4];
+        self.links.resize(self.cells.len(), [0.0; 4]);
+        let (x, limiter, base, near, near_cell) = (&self.x, &self.limiter, &self.base, &self.near, &self.near_cell);
+        self.links.par_iter_mut().enumerate().with_min_len(CHUNK).for_each(|(k, links)| {
             for s in 0..4 {
-                if self.base[k][s] == 0.0 {
+                if base[k][s] == 0.0 {
                     continue;
                 }
-                let l = self.near[k][s];
+                let l = near[k][s];
                 if l == NONE {
-                    let j = self.near_cell[k][s] as usize;
-                    if open[j] && self.x[k] >= z[j] {
-                        links[s] = self.base[k][s] * self.limiter[k];
+                    let j = near_cell[k][s] as usize;
+                    if open[j] && x[k] >= z[j] {
+                        links[s] = base[k][s] * limiter[k];
                     }
                 } else {
                     let l = l as usize;
                     // Ties go to the lower index, so both ends agree on
                     // which is higher and the matrix stays symmetric.
-                    let upper = if self.x[k] > self.x[l] || (self.x[k] == self.x[l] && k < l) { k } else { l };
-                    links[s] = self.base[k][s] * self.limiter[upper];
+                    let upper = if x[k] > x[l] || (x[k] == x[l] && k < l) { k } else { l };
+                    links[s] = base[k][s] * limiter[upper];
                 }
             }
-            self.links.push(links);
-        }
+        });
     }
 
     /// Solve the implicit step with the current links, warm-started from the
@@ -289,57 +327,69 @@ impl Marine {
         // Solve for the change: A d = supply + sum of links x (neighbour's
         // floor - own floor), so the tolerance is measured against what moves.
         self.diagonal.clear();
+        self.diagonal.resize(m, 0.0);
         self.rhs.clear();
-        for k in 0..m {
-            let c = self.cells[k] as usize;
-            let mut diagonal = 1.0;
-            let mut rhs = supply[c];
-            for s in 0..4 {
-                let j = self.near_cell[k][s];
-                if j != NONE && sea[j as usize] {
-                    diagonal += self.links[k][s];
-                    rhs += self.links[k][s] * (z[j as usize] - z[c]);
+        self.rhs.resize(m, 0.0);
+        let (cells, near_cell, links) = (&self.cells, &self.near_cell, &self.links);
+        self.diagonal.par_iter_mut().zip(self.rhs.par_iter_mut()).enumerate().with_min_len(CHUNK).for_each(
+            |(k, (diagonal, rhs))| {
+                let c = cells[k] as usize;
+                (*diagonal, *rhs) = (1.0, supply[c]);
+                for s in 0..4 {
+                    let j = near_cell[k][s];
+                    if j != NONE && sea[j as usize] {
+                        *diagonal += links[k][s];
+                        *rhs += links[k][s] * (z[j as usize] - z[c]);
+                    }
                 }
-            }
-            self.diagonal.push(diagonal);
-            self.rhs.push(rhs);
+            },
+        );
+        let target = TOLERANCE * TOLERANCE * dot(&self.rhs, &self.rhs);
+        if target == 0.0 {
+            // Nothing moves: no supply, and no link carries anything.
+            self.x.par_iter_mut().zip(self.cells.par_iter()).with_min_len(CHUNK).for_each(|(x, &c)| *x = z[c as usize]);
+            self.kept = 0.0;
+            return;
         }
         self.factor();
         // Warm start from the current estimate, as a change.
-        for k in 0..m {
-            self.x[k] -= z[self.cells[k] as usize];
-        }
+        self.x.par_iter_mut().zip(self.cells.par_iter()).with_min_len(CHUNK).for_each(|(x, &c)| *x -= z[c as usize]);
         apply(&self.diagonal, &self.links, &self.near, &self.x, &mut self.product);
-        for k in 0..m {
-            self.residual[k] = self.rhs[k] - self.product[k];
-        }
-        precondition(&self.pivots, &self.gains, &self.near, &self.residual, &mut self.preconditioned);
+        self.residual.par_iter_mut().zip(self.rhs.par_iter().zip(self.product.par_iter())).with_min_len(CHUNK).for_each(
+            |(r, (b, p))| *r = b - p,
+        );
+        let mut rz = precondition(&self.blocks, &self.pivots, &self.gains, &self.near, &self.residual, &mut self.preconditioned);
         self.direction.copy_from_slice(&self.preconditioned);
-        let target = TOLERANCE * TOLERANCE * dot(&self.rhs, &self.rhs);
-        let mut rz = dot(&self.residual, &self.preconditioned);
         let mut rr = dot(&self.residual, &self.residual);
         while rr > target && self.iterations < MAX_ITERATIONS {
             self.iterations += 1;
-            apply(&self.diagonal, &self.links, &self.near, &self.direction, &mut self.product);
-            let alpha = rz / dot(&self.direction, &self.product);
-            rr = 0.0;
-            for k in 0..m {
-                self.x[k] += alpha * self.direction[k];
-                self.residual[k] -= alpha * self.product[k];
-                rr += self.residual[k] * self.residual[k];
-            }
-            precondition(&self.pivots, &self.gains, &self.near, &self.residual, &mut self.preconditioned);
-            let next = dot(&self.residual, &self.preconditioned);
+            let dad = apply(&self.diagonal, &self.links, &self.near, &self.direction, &mut self.product);
+            let alpha = rz / dad;
+            rr = chunked_sum(
+                self.x
+                    .par_chunks_mut(CHUNK)
+                    .zip(self.residual.par_chunks_mut(CHUNK))
+                    .zip(self.direction.par_chunks(CHUNK).zip(self.product.par_chunks(CHUNK)))
+                    .map(|((x, r), (d, p))| {
+                        let mut rr = 0.0;
+                        for i in 0..x.len() {
+                            x[i] += alpha * d[i];
+                            r[i] -= alpha * p[i];
+                            rr += r[i] * r[i];
+                        }
+                        rr
+                    }),
+            );
+            let next = precondition(&self.blocks, &self.pivots, &self.gains, &self.near, &self.residual, &mut self.preconditioned);
             let beta = next / rz;
             rz = next;
-            for k in 0..m {
-                self.direction[k] = self.preconditioned[k] + beta * self.direction[k];
-            }
+            self.direction.par_iter_mut().zip(self.preconditioned.par_iter()).with_min_len(CHUNK).for_each(
+                |(d, &z)| *d = z + beta * *d,
+            );
         }
-        self.kept = self.x.iter().sum();
-        for k in 0..m {
-            self.x[k] += z[self.cells[k] as usize];
-        }
+        self.kept = chunked_sum(self.x.par_chunks(CHUNK).map(|x| x.iter().sum::<f64>()));
+        let cells = &self.cells;
+        self.x.par_iter_mut().zip(cells.par_iter()).with_min_len(CHUNK).for_each(|(x, &c)| *x += z[c as usize]);
     }
 
     /// Tighten the limiter of every cell that sent out more than it had: its
@@ -434,32 +484,43 @@ impl Marine {
         worst
     }
 
-    /// Incomplete-Cholesky pivots (zero fill-in) of the current matrix; each
-    /// unknown's earlier neighbours are its west and north ones.
-    /// Stored as reciprocals, so the sweeps multiply rather than divide.
+    /// Incomplete-Cholesky pivots (zero fill-in) of each block of the
+    /// current matrix, leaving out the links between blocks; each unknown's
+    /// earlier neighbours are its west and north ones. Stored as
+    /// reciprocals, so the sweeps multiply rather than divide.
     fn factor(&mut self) {
+        let m = self.cells.len();
         self.pivots.clear();
-        for k in 0..self.cells.len() {
-            let mut pivot = self.diagonal[k];
-            for side in [1, 3] {
-                let l = self.near[k][side];
-                if l != NONE {
-                    let a = self.links[k][side];
-                    pivot -= a * a * self.pivots[l as usize];
-                }
-            }
-            self.pivots.push(1.0 / pivot.max(1.0e-12 * self.diagonal[k]));
-        }
+        self.pivots.resize(m, 0.0);
         self.gains.clear();
-        for k in 0..self.cells.len() {
-            let mut gains = [0.0; 4];
-            for s in 0..4 {
-                if self.near[k][s] != NONE {
-                    gains[s] = self.links[k][s] * self.pivots[k];
+        self.gains.resize(m, [0.0; 4]);
+        let (diagonal, links, near) = (&self.diagonal, &self.links, &self.near);
+        let pivots = split_blocks(&mut self.pivots, &self.blocks);
+        let gains = split_blocks(&mut self.gains, &self.blocks);
+        pivots.into_par_iter().zip(gains).for_each(|((start, pivots), (_, gains))| {
+            let end = start + pivots.len();
+            let inside = |l: u32| l != NONE && (start..end).contains(&(l as usize));
+            for k in start..end {
+                let mut pivot = diagonal[k];
+                for side in [1, 3] {
+                    let l = near[k][side];
+                    if inside(l) {
+                        let a = links[k][side];
+                        pivot -= a * a * pivots[l as usize - start];
+                    }
                 }
+                pivots[k - start] = 1.0 / pivot.max(1.0e-12 * diagonal[k]);
             }
-            self.gains.push(gains);
-        }
+            for k in start..end {
+                let mut g = [0.0; 4];
+                for s in 0..4 {
+                    if inside(near[k][s]) {
+                        g[s] = links[k][s] * pivots[k - start];
+                    }
+                }
+                gains[k - start] = g;
+            }
+        });
     }
 
     /// Sediment carried across the links into the open ocean by the current
@@ -487,55 +548,86 @@ impl Marine {
 }
 
 /// `out = A v` over the unknowns: the diagonal, minus each link's
-/// conductance times the neighbouring unknown.
-fn apply(diagonal: &[f64], links: &[[f64; 4]], near: &[[u32; 4]], v: &[f64], out: &mut [f64]) {
-    for k in 0..v.len() {
-        let mut sum = diagonal[k] * v[k];
-        for s in 0..4 {
-            let l = near[k][s];
-            if l != NONE {
-                sum -= links[k][s] * v[l as usize];
+/// conductance times the neighbouring unknown. Returns `v . A v`.
+fn apply(diagonal: &[f64], links: &[[f64; 4]], near: &[[u32; 4]], v: &[f64], out: &mut [f64]) -> f64 {
+    chunked_sum(out.par_chunks_mut(CHUNK).enumerate().map(|(chunk, out)| {
+        let mut vav = 0.0;
+        for (o, k) in out.iter_mut().zip(chunk * CHUNK..) {
+            let mut sum = diagonal[k] * v[k];
+            for s in 0..4 {
+                let l = near[k][s];
+                if l != NONE {
+                    sum -= links[k][s] * v[l as usize];
+                }
             }
+            *o = sum;
+            vav += v[k] * sum;
         }
-        out[k] = sum;
-    }
+        vav
+    }))
 }
 
 /// `out = M⁻¹ r` with `M = (D + L) D⁻¹ (D + U)`, the incomplete-Cholesky
-/// preconditioner, by a forward and a backward sweep. Unknowns are numbered
-/// in grid order, so a west neighbour that is an unknown is the one just
-/// before (and an east one the one just after): the sweeps carry it along
-/// rather than reading it back.
-fn precondition(pivots: &[f64], gains: &[[f64; 4]], near: &[[u32; 4]], r: &[f64], out: &mut [f64]) {
-    let m = r.len();
-    let mut previous = 0.0;
-    for k in 0..m {
-        debug_assert!(near[k][1] == NONE || near[k][1] as usize + 1 == k);
-        // The off-diagonal entries are minus the links.
-        let mut value = r[k] * pivots[k];
-        let north = near[k][3];
-        if north != NONE {
-            value += gains[k][3] * out[north as usize];
+/// preconditioner, block by block, each by a forward and a backward sweep.
+/// Unknowns are numbered in grid order, so a west neighbour that is an
+/// unknown is the one just before (and an east one the one just after): the
+/// sweeps carry it along rather than reading it back. Returns `r . out`.
+fn precondition(blocks: &[usize], pivots: &[f64], gains: &[[f64; 4]], near: &[[u32; 4]], r: &[f64], out: &mut [f64]) -> f64 {
+    chunked_sum(split_blocks(out, blocks).into_par_iter().map(|(start, out)| {
+        let end = start + out.len();
+        let inside = |l: u32| l != NONE && (start..end).contains(&(l as usize));
+        let mut previous = 0.0;
+        for k in start..end {
+            debug_assert!(near[k][1] == NONE || near[k][1] as usize + 1 == k);
+            // The off-diagonal entries are minus the links. A neighbour in
+            // another block has no gain.
+            let mut value = r[k] * pivots[k];
+            let north = near[k][3];
+            if inside(north) {
+                value += gains[k][3] * out[north as usize - start];
+            }
+            value += gains[k][1] * previous;
+            out[k - start] = value;
+            previous = value;
         }
-        value += gains[k][1] * previous;
-        out[k] = value;
-        previous = value;
-    }
-    let mut next = 0.0;
-    for k in (0..m).rev() {
-        let mut value = out[k];
-        let south = near[k][2];
-        if south != NONE {
-            value += gains[k][2] * out[south as usize];
+        let mut next = 0.0;
+        let mut rz = 0.0;
+        for k in (start..end).rev() {
+            let mut value = out[k - start];
+            let south = near[k][2];
+            if inside(south) {
+                value += gains[k][2] * out[south as usize - start];
+            }
+            value += gains[k][0] * next;
+            out[k - start] = value;
+            next = value;
+            rz += r[k] * value;
         }
-        value += gains[k][0] * next;
-        out[k] = value;
-        next = value;
+        rz
+    }))
+}
+
+/// `v` cut at the block starts in `blocks`, each piece with its start.
+fn split_blocks<'a, T>(v: &'a mut [T], blocks: &[usize]) -> Vec<(usize, &'a mut [T])> {
+    let mut pieces = Vec::with_capacity(blocks.len());
+    let mut rest = v;
+    for w in blocks.windows(2) {
+        let (piece, tail) = std::mem::take(&mut rest).split_at_mut(w[1] - w[0]);
+        pieces.push((w[0], piece));
+        rest = tail;
     }
+    pieces
+}
+
+/// The sum of the pieces' sums, added in order whatever the cores.
+fn chunked_sum(pieces: impl IndexedParallelIterator<Item = f64>) -> f64 {
+    let mut sums = Vec::new();
+    pieces.collect_into_vec(&mut sums);
+    sums.iter().sum()
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    chunked_sum(a.par_chunks(CHUNK).zip(b.par_chunks(CHUNK)).map(|(a, b)| a.iter().zip(b).map(|(x, y)| x * y).sum()))
 }
 
 #[cfg(test)]
