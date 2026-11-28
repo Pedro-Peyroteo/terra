@@ -13,6 +13,7 @@ use crate::maths;
 use crate::sea;
 use crate::strat::{Cover, Dyke, Stratigraphy, CRUST_DENSITY};
 use crate::{Grid, A0};
+use rayon::prelude::*;
 
 /// The starting sea level, m, which the sea-level settings are measured
 /// from. Base-level cells at or below it at the start are the open ocean;
@@ -27,6 +28,8 @@ pub const VISIBLE_COVER: f64 = 5.0;
 /// Least runoff a cell is credited with when working out how much of its
 /// sediment load settles, as a fraction of the reference rainfall.
 const MIN_RUNOFF: f64 = 1.0e-3;
+/// Cells to a piece of work when a loop over cells is shared between cores.
+const PAR_CELLS: usize = 4096;
 
 /// Marks a cell that no dyke cuts.
 const NO_INTRUSION: u8 = u8::MAX;
@@ -334,6 +337,128 @@ impl RiverNode {
     }
 }
 
+impl RiverNode {
+    /// A placeholder, overwritten before the solver reads it.
+    const EMPTY: RiverNode = RiverNode {
+        first_drop: 0,
+        drops: 0,
+        kind: NodeKind::Fixed,
+        top: 0.0,
+        z: 0.0,
+        inflow: 0.0,
+        cap: 0.0,
+        rate: 0.0,
+        cap_below: 0.0,
+        rate_below: 0.0,
+        gain: 0.0,
+        source: 0.0,
+        ceiling: 0.0,
+    };
+}
+
+/// Depth of standing water over cell `i`: the sea, or a lake filling a
+/// depression to its spill level, m.
+fn water_depth(i: usize, sea: &[bool], sea_level: f64, flow: &Flow, z: &[f64]) -> f64 {
+    if sea[i] {
+        (sea_level - z[i]).max(0.0)
+    } else if flow.lake[i] {
+        (flow.filled[i] - z[i]).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// How fast the rock of each column rises, read-only, so that cells can be
+/// looked at on separate cores.
+#[derive(Clone, Copy)]
+struct Uplift<'a> {
+    pattern: &'a [f64],
+    rate: f64,
+    tectonic: &'a [f64],
+    rebound: &'a [f64],
+    lowering: f64,
+}
+
+impl<'a> Uplift<'a> {
+    fn new(params: &Params, pattern: &'a [f64], tectonic: &'a [f64], rebound: &'a [f64]) -> Self {
+        Self { pattern, rate: params.uplift_rate, tectonic, rebound, lowering: params.inland_lowering }
+    }
+
+    /// Total rock uplift rate at a cell, m/yr: tectonic (uplift and rifting)
+    /// plus isostatic.
+    #[inline]
+    fn at(&self, i: usize) -> f64 {
+        self.pattern[i] * self.rate + self.tectonic[i] + self.rebound[i]
+    }
+
+    /// Rate at which an inland base-level cell's elevation changes, m/yr.
+    /// It stands for the continental interior beyond the map: it floats on
+    /// the same plate, so it rises with rebound, and it wears down at the
+    /// prescribed interior rate.
+    fn outlet(&self, i: usize) -> f64 {
+        self.rebound[i] + self.tectonic[i] - self.lowering
+    }
+}
+
+/// The rock of every column, read-only: what lies under a cell, without the
+/// rest of the model, so that cells can be looked at on separate cores.
+#[derive(Clone, Copy)]
+struct Rock<'a> {
+    nx: usize,
+    dx: f64,
+    strat: &'a Stratigraphy,
+    cover: &'a Cover,
+    z: &'a [f64],
+    rock_uplift: &'a [f64],
+    intrusion: &'a [u8],
+}
+
+impl<'a> Rock<'a> {
+    fn new(
+        grid: Grid,
+        strat: &'a Stratigraphy,
+        cover: &'a Cover,
+        z: &'a [f64],
+        rock_uplift: &'a [f64],
+        intrusion: &'a [u8],
+    ) -> Self {
+        Self { nx: grid.nx, dx: grid.dx, strat, cover, z, rock_uplift, intrusion }
+    }
+
+    /// As `Model::bedrock_height`.
+    fn bedrock_height(&self, i: usize) -> f64 {
+        self.z[i] - self.cover.total(i) - self.rock_uplift[i]
+    }
+
+    fn intrusion_at(&self, i: usize) -> Option<u8> {
+        (self.intrusion[i] != NO_INTRUSION).then_some(self.intrusion[i])
+    }
+
+    fn position(&self, i: usize) -> (f64, f64) {
+        ((i % self.nx) as f64 * self.dx, (i / self.nx) as f64 * self.dx)
+    }
+
+    /// Density of the bedrock at the rock surface, kg/m³.
+    fn bedrock_density(&self, i: usize) -> f64 {
+        let (x, y) = self.position(i);
+        let material = self.strat.unit_below(self.bedrock_height(i), x, y, self.intrusion_at(i)).0;
+        self.strat.materials[material as usize].density
+    }
+
+    /// The material at the surface: the uppermost bed thick enough to
+    /// count, else the bedrock.
+    fn surface_material(&self, i: usize) -> u8 {
+        match self.cover.beds(i).iter().rev().find(|b| b.thickness > VISIBLE_COVER) {
+            Some(bed) => bed.material,
+            None => {
+                let (x, y) = self.position(i);
+                let rock_h = self.z[i] - self.cover.total(i) - self.rock_uplift[i];
+                self.strat.unit_below(rock_h, x, y, self.intrusion_at(i)).0
+            }
+        }
+    }
+}
+
 /// One downhill link as the river solver sees it.
 #[derive(Clone, Copy)]
 struct Drop {
@@ -489,6 +614,9 @@ pub struct Model {
     power: Vec<f64>,
     /// Each cell's place in the drainage order.
     position: Vec<u32>,
+    /// Where the links of the cell at each place in the drainage order
+    /// start in the river solver's link list; last, the number of links.
+    first_drops: Vec<u32>,
     /// The cells in drainage order, as the river solver sees them, and
     /// their downhill links.
     nodes: Vec<RiverNode>,
@@ -587,6 +715,7 @@ impl Model {
             before_creep: vec![0.0; n],
             power: vec![0.0; n],
             position: vec![0; n],
+            first_drops: Vec::with_capacity(n + 1),
             nodes: Vec::with_capacity(n),
             drops: Vec::with_capacity(2 * n),
             inflow: vec![0.0; n],
@@ -612,23 +741,10 @@ impl Model {
 
     /// Depth of sea or lake water over cell `i` now, m.
     fn water_depth(&self, i: usize) -> f64 {
-        if self.sea[i] {
-            (self.sea_level - self.z[i]).max(0.0)
-        } else if self.flow.lake[i] {
-            (self.flow.filled[i] - self.z[i]).max(0.0)
-        } else {
-            0.0
-        }
+        water_depth(i, &self.sea, self.sea_level, &self.flow, &self.z)
     }
 
     /// Density of the bedrock at the bedrock surface of cell `i`, kg/m³.
-    fn bedrock_density(&self, i: usize) -> f64 {
-        let Grid { nx, dx, .. } = self.grid;
-        let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
-        let material = self.strat.unit_below(self.bedrock_height(i), x, y, self.intrusion_at(i)).0;
-        self.strat.materials[material as usize].density
-    }
-
     /// Remake the rock texture if its settings have changed.
     fn update_texture(&mut self) {
         let p = &self.params;
@@ -871,29 +987,46 @@ impl Model {
 
         // Each column as the step begins, so that isostasy can respond to
         // the change in its mass.
-        for i in 0..n_cells {
-            self.z_start[i] = self.z[i];
-            self.bedrock_start[i] = self.bedrock_height(i);
-            self.density_start[i] = self.bedrock_density(i);
-            self.beds_start[i] = self.cover.mass(i, &self.strat.materials);
-        }
+        let rock = Rock::new(self.grid, &self.strat, &self.cover, &self.z, &self.rock_uplift, &self.intrusion);
+        self.z_start
+            .par_iter_mut()
+            .zip(self.bedrock_start.par_iter_mut())
+            .zip(self.density_start.par_iter_mut().zip(self.beds_start.par_iter_mut()))
+            .enumerate()
+            .with_min_len(PAR_CELLS)
+            .for_each(|(i, ((z_start, bedrock), (density, beds)))| {
+                *z_start = rock.z[i];
+                *bedrock = rock.bedrock_height(i);
+                *density = rock.bedrock_density(i);
+                *beds = rock.cover.mass(i, &rock.strat.materials);
+            });
         self.water_start.copy_from_slice(&self.water);
         self.ice_start.copy_from_slice(&self.ice);
 
         // Rock uplift. The rock frame rises everywhere; base-level cells
         // follow the sea or the land beyond the map, and rock rising through
         // them faster than that is removed.
-        for i in 0..n_cells {
-            let du = self.uplift_at(i) * dt;
-            self.rock_uplift[i] += du;
-            if !self.base_level[i] {
-                self.z[i] += du;
-            } else if self.ocean[i] {
-                self.ocean_floor[i] += du;
-                self.z[i] = self.ocean_floor[i].min(self.sea_level - self.params.ocean_depth);
-            } else {
-                self.z[i] += self.outlet_rise(i) * dt;
-            }
+        {
+            let uplift = Uplift::new(&self.params, &self.uplift_pattern, &self.tectonic, &self.rebound);
+            let (base_level, ocean) = (&self.base_level, &self.ocean);
+            let deepest = self.sea_level - self.params.ocean_depth;
+            self.rock_uplift
+                .par_iter_mut()
+                .zip(self.z.par_iter_mut().zip(self.ocean_floor.par_iter_mut()))
+                .enumerate()
+                .with_min_len(PAR_CELLS)
+                .for_each(|(i, (rock, (z, floor)))| {
+                    let du = uplift.at(i) * dt;
+                    *rock += du;
+                    if !base_level[i] {
+                        *z += du;
+                    } else if ocean[i] {
+                        *floor += du;
+                        *z = floor.min(deepest);
+                    } else {
+                        *z += uplift.outlet(i) * dt;
+                    }
+                });
         }
         self.flood();
         self.lava_added = self.erupt(dt);
@@ -918,9 +1051,10 @@ impl Model {
         self.sediment_export = (exported + offshore) * cell_area / dt;
         self.before_creep.copy_from_slice(&self.z);
         // Each cell creeps as its surface material does.
-        for i in 0..n_cells {
-            self.creep[i] = self.strat.materials[self.material[i] as usize].creep;
-        }
+        let materials = &self.strat.materials;
+        self.creep.par_iter_mut().zip(self.material.par_iter()).with_min_len(PAR_CELLS).for_each(|(creep, &m)| {
+            *creep = materials[m as usize].creep;
+        });
         diffuse_varying(
             &self.grid,
             &mut self.z,
@@ -932,37 +1066,56 @@ impl Model {
         );
         // Creep strips material where the surface fell and lays it down as
         // sediment where the surface rose.
-        for i in 0..n_cells {
-            let change = self.z[i] - self.before_creep[i];
+        let (z, before, sediment) = (&self.z, &self.before_creep, self.strat.sediment);
+        self.cover.columns().enumerate().with_min_len(PAR_CELLS).for_each(|(i, mut column)| {
+            let change = z[i] - before[i];
             if change > 0.0 {
-                self.cover.deposit(i, self.strat.sediment, change);
+                column.deposit(sediment, change);
             } else if change < 0.0 {
-                self.cover.erode(i, -change);
+                column.erode(-change);
             }
-        }
+        });
 
         // The plate answers the change in each column's mass: rock eroded,
         // beds laid down (lava among them), water and ice. Loads are counted
         // as thicknesses of crust. It responds to what happens on the map
         // itself, not to the rock carried out through the boundary cells.
+        {
+            let rock = Rock::new(self.grid, &self.strat, &self.cover, &self.z, &self.rock_uplift, &self.intrusion);
+            let (z, z_start, scratch) = (&self.z, &self.z_start, &self.scratch);
+            let (base_level, sea, sea_level, flow) = (&self.base_level, &self.sea, self.sea_level, &self.flow);
+            let uplift = Uplift::new(&self.params, &self.uplift_pattern, &self.tectonic, &self.rebound);
+            let (density_start, bedrock_start, beds_start) = (&self.density_start, &self.bedrock_start, &self.beds_start);
+            let (water_start, ice, ice_start) = (&self.water_start, &self.ice, &self.ice_start);
+            self.erosion_rate
+                .par_iter_mut()
+                .zip(self.unloading.par_iter_mut().zip(self.water.par_iter_mut()))
+                .enumerate()
+                .with_min_len(PAR_CELLS)
+                .for_each(|(i, (erosion, (unloading, water)))| {
+                    let depth = water_depth(i, sea, sea_level, flow, z);
+                    *erosion = if base_level[i] {
+                        // Rock rising faster than the cell itself is removed
+                        // there.
+                        uplift.at(i) - (z[i] - z_start[i]) / dt
+                    } else {
+                        let mass_change = density_start[i] * (rock.bedrock_height(i) - bedrock_start[i])
+                            + (rock.cover.mass(i, &rock.strat.materials) - beds_start[i])
+                            + sea::WATER_DENSITY * (depth - water_start[i])
+                            + glacier::ICE_DENSITY * (ice[i] - ice_start[i]);
+                        *unloading = -mass_change / (CRUST_DENSITY * dt);
+                        (scratch[i] - z[i]) / dt
+                    };
+                    *water = depth;
+                });
+        }
+        // Summed in cell order, so the mean is the same whatever the cores.
         let (mut total, mut land) = (0.0, 0usize);
         for i in 0..n_cells {
-            let water = self.water_depth(i);
-            self.erosion_rate[i] = if self.base_level[i] {
-                // Rock rising faster than the cell itself is removed there.
-                self.uplift_at(i) - (self.z[i] - self.z_start[i]) / dt
-            } else {
-                let mass_change = self.density_start[i]
-                    * (self.bedrock_height(i) - self.bedrock_start[i])
-                    + (self.cover.mass(i, &self.strat.materials) - self.beds_start[i])
-                    + sea::WATER_DENSITY * (water - self.water_start[i])
-                    + glacier::ICE_DENSITY * (self.ice[i] - self.ice_start[i]);
-                self.unloading[i] = -mass_change / (CRUST_DENSITY * dt);
+            if !self.base_level[i] {
                 total += self.unloading[i];
                 land += 1;
-                (self.scratch[i] - self.z[i]) / dt
-            };
-            self.water[i] = water;
+            }
         }
         // The land beyond the map is taken to be, on average, like the map.
         let mean = total / land.max(1) as f64;
@@ -993,15 +1146,6 @@ impl Model {
         }
         self.update_surface();
         self.time += dt;
-    }
-
-    /// Rate at which an inland base-level cell's elevation changes, m/yr.
-    /// It stands for the continental interior beyond the map: it floats on
-    /// the same plate, so it rises with rebound, and it wears down at the
-    /// prescribed interior rate.
-    #[inline]
-    fn outlet_rise(&self, i: usize) -> f64 {
-        self.rebound[i] + self.tectonic[i] - self.params.inland_lowering
     }
 
     /// Spread the sediment that reached the sea over the sea floor (see
@@ -1125,13 +1269,6 @@ impl Model {
         self.ice_grid.carry(&self.glacial, &self.flow.area, &mut self.outwash);
     }
 
-    /// Total rock uplift rate at a cell, m/yr: tectonic (uplift and rifting)
-    /// plus isostatic.
-    #[inline]
-    fn uplift_at(&self, i: usize) -> f64 {
-        self.uplift_pattern[i] * self.params.uplift_rate + self.tectonic[i] + self.rebound[i]
-    }
-
     /// River erosion and deposition (Davy & Lague 2009, in the implicit form
     /// of Yuan et al. 2019):
     ///
@@ -1172,100 +1309,133 @@ impl Model {
         for k in 0..count {
             self.position[self.flow.stack[k] as usize] = k as u32;
         }
-        self.nodes.clear();
-        self.drops.clear();
-        for k in 0..count {
-            let i = self.flow.stack[k] as usize;
-            let top = self.z[i];
-            // Above the channel head there is no river: hillslope cells pass
-            // whatever reaches them straight down to the channels.
-            let channel = self.flow.area[i] >= channel_area;
-            self.power[i] = if channel {
-                k_scale * self.texture[i] * maths::pow(self.flow.area[i] / A0, m)
+        // Stream power, cell by cell. Above the channel head there is no
+        // river: hillslope cells pass whatever reaches them straight down to
+        // the channels.
+        let (area, texture) = (&self.flow.area, &self.texture);
+        self.power.par_iter_mut().enumerate().with_min_len(PAR_CELLS).for_each(|(i, power)| {
+            *power = if area[i] >= channel_area {
+                k_scale * texture[i] * maths::pow(area[i] / A0, m)
             } else {
                 0.0
             };
-            let mut node = RiverNode {
-                first_drop: self.drops.len() as u32,
-                drops: 0,
-                kind: NodeKind::Fixed,
-                top,
-                z: top,
-                // Sediment loads change slowly from one step to the next, so
-                // the last step's answer is a good first guess and saves
-                // most of the sweeps.
-                inflow: if transport { self.inflow[i] } else { 0.0 },
-                cap: 0.0,
-                rate: 0.0,
-                cap_below: 0.0,
-                rate_below: 0.0,
-                gain: 0.0,
-                source: self.outwash[i] + self.slid[i],
-                ceiling: f64::INFINITY,
-            };
-            if self.sea[i] {
-                node.kind = NodeKind::Sea;
-                node.cap = (self.sea_level - top).max(0.0);
-            } else if !self.flow.outlet[i] && !self.base_level[i] {
-                for link in self.flow.links(i) {
-                    self.drops.push(Drop {
-                        to: self.position[link.to as usize],
-                        share: link.weight,
-                        pull: link.weight / slope_power(link.len, n),
-                    });
-                }
-                node.drops = self.flow.links(i).len() as u8;
-                if self.flow.lake[i] {
-                    node.kind = NodeKind::Lake;
-                    node.cap = self.flow.filled[i] - top;
-                } else {
-                    // The top two units of the column: beds first, then the
-                    // bedrock layer at the rock surface and the one under it.
-                    let beds = self.cover.beds(i);
-                    let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
-                    let rock_h = top - self.cover.total(i) - self.rock_uplift[i];
-                    let intrusion = self.intrusion_at(i);
-                    // Material and thickness of the bedrock unit beneath `h`.
-                    let rock = |h: f64| {
-                        let (material, base) = self.strat.unit_below(h, x, y, intrusion);
-                        (material, h - base)
-                    };
-                    let (first, second) = match beds.len() {
-                        0 => {
-                            let upper = rock(rock_h);
-                            let lower = if upper.1.is_finite() {
-                                rock(rock_h - upper.1)
-                            } else {
-                                (upper.0, f64::INFINITY)
-                            };
-                            (upper, lower)
+        });
+        // Where each cell's links will start in the solver's link list.
+        self.first_drops.clear();
+        let mut links = 0;
+        for &i in &self.flow.stack {
+            let i = i as usize;
+            self.first_drops.push(links);
+            if !self.sea[i] && !self.flow.outlet[i] && !self.base_level[i] {
+                links += self.flow.links(i).len() as u32;
+            }
+        }
+        self.first_drops.push(links);
+        self.nodes.clear();
+        self.nodes.resize(count, RiverNode::EMPTY);
+        self.drops.clear();
+        self.drops.resize(links as usize, Drop { to: 0, share: 0.0, pull: 0.0 });
+        // The cells in pieces of the drainage order, each with its share of
+        // the link list, on separate cores.
+        let mut pieces = Vec::with_capacity(count.div_ceil(PAR_CELLS));
+        let mut rest: &mut [Drop] = &mut self.drops;
+        for (p, nodes) in self.nodes.chunks_mut(PAR_CELLS).enumerate() {
+            let from = p * PAR_CELLS;
+            let to = from + nodes.len();
+            let (drops, tail) = std::mem::take(&mut rest)
+                .split_at_mut((self.first_drops[to] - self.first_drops[from]) as usize);
+            pieces.push((from, nodes, drops));
+            rest = tail;
+        }
+        let first_drops = &self.first_drops;
+        pieces.into_par_iter().for_each(|(from, nodes, drops)| {
+            let first = first_drops[from];
+            for k in from..from + nodes.len() {
+                let i = self.flow.stack[k] as usize;
+                let top = self.z[i];
+                let channel = self.flow.area[i] >= channel_area;
+                let mut node = RiverNode {
+                    first_drop: first_drops[k],
+                    drops: 0,
+                    kind: NodeKind::Fixed,
+                    top,
+                    z: top,
+                    // Sediment loads change slowly from one step to the next, so
+                    // the last step's answer is a good first guess and saves
+                    // most of the sweeps.
+                    inflow: if transport { self.inflow[i] } else { 0.0 },
+                    cap: 0.0,
+                    rate: 0.0,
+                    cap_below: 0.0,
+                    rate_below: 0.0,
+                    gain: 0.0,
+                    source: self.outwash[i] + self.slid[i],
+                    ceiling: f64::INFINITY,
+                };
+                if self.sea[i] {
+                    node.kind = NodeKind::Sea;
+                    node.cap = (self.sea_level - top).max(0.0);
+                } else if !self.flow.outlet[i] && !self.base_level[i] {
+                    for (d, link) in self.flow.links(i).iter().enumerate() {
+                        drops[(first_drops[k] - first) as usize + d] = Drop {
+                            to: self.position[link.to as usize],
+                            share: link.weight,
+                            pull: link.weight / slope_power(link.len, n),
+                        };
+                    }
+                    node.drops = self.flow.links(i).len() as u8;
+                    if self.flow.lake[i] {
+                        node.kind = NodeKind::Lake;
+                        node.cap = self.flow.filled[i] - top;
+                    } else {
+                        // The top two units of the column: beds first, then the
+                        // bedrock layer at the rock surface and the one under it.
+                        let beds = self.cover.beds(i);
+                        let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
+                        let rock_h = top - self.cover.total(i) - self.rock_uplift[i];
+                        let intrusion = (self.intrusion[i] != NO_INTRUSION).then_some(self.intrusion[i]);
+                        // Material and thickness of the bedrock unit beneath `h`.
+                        let rock = |h: f64| {
+                            let (material, base) = self.strat.unit_below(h, x, y, intrusion);
+                            (material, h - base)
+                        };
+                        let (first, second) = match beds.len() {
+                            0 => {
+                                let upper = rock(rock_h);
+                                let lower = if upper.1.is_finite() {
+                                    rock(rock_h - upper.1)
+                                } else {
+                                    (upper.0, f64::INFINITY)
+                                };
+                                (upper, lower)
+                            }
+                            1 => ((beds[0].material, beds[0].thickness), rock(rock_h)),
+                            len => (
+                                (beds[len - 1].material, beds[len - 1].thickness),
+                                (beds[len - 2].material, beds[len - 2].thickness),
+                            ),
+                        };
+                        let rate = |material: u8| {
+                            self.strat.materials[material as usize].erodibility * self.power[i]
+                        };
+                        node.kind = NodeKind::River;
+                        (node.cap, node.rate) = (first.1, rate(first.0));
+                        (node.cap_below, node.rate_below) = (second.1, rate(second.0));
+                        // Where no rain falls at all a cell has no water to carry
+                        // sediment; treat it as having a trickle so the share
+                        // that settles stays finite.
+                        let discharge = self.flow.area[i].max(MIN_RUNOFF * cell_area);
+                        node.gain = if channel { deposition * cell_area / discharge } else { 0.0 };
+                        if self.ice[i] > 0.0 {
+                            // Under ice, meltwater carries sediment through but
+                            // the river neither cuts nor builds: the ice does.
+                            (node.rate, node.rate_below, node.gain) = (0.0, 0.0, 0.0);
                         }
-                        1 => ((beds[0].material, beds[0].thickness), rock(rock_h)),
-                        len => (
-                            (beds[len - 1].material, beds[len - 1].thickness),
-                            (beds[len - 2].material, beds[len - 2].thickness),
-                        ),
-                    };
-                    let rate = |material: u8| {
-                        self.strat.materials[material as usize].erodibility * self.power[i]
-                    };
-                    node.kind = NodeKind::River;
-                    (node.cap, node.rate) = (first.1, rate(first.0));
-                    (node.cap_below, node.rate_below) = (second.1, rate(second.0));
-                    // Where no rain falls at all a cell has no water to carry
-                    // sediment; treat it as having a trickle so the share
-                    // that settles stays finite.
-                    let discharge = self.flow.area[i].max(MIN_RUNOFF * cell_area);
-                    node.gain = if channel { deposition * cell_area / discharge } else { 0.0 };
-                    if self.ice[i] > 0.0 {
-                        // Under ice, meltwater carries sediment through but
-                        // the river neither cuts nor builds: the ice does.
-                        (node.rate, node.rate_below, node.gain) = (0.0, 0.0, 0.0);
                     }
                 }
+                nodes[k - from] = node;
             }
-            self.nodes.push(node);
-        }
+        });
 
         self.solver_passes = 0;
         for _ in 0..MAX_SEDIMENT_PASSES {
@@ -1314,30 +1484,37 @@ impl Model {
         // Record the outcome in the columns: net deposition becomes a bed of
         // sediment, net erosion comes off the top. Sediment arriving at the
         // sea is handed on; at any other outlet it leaves the map.
+        // Summed in drainage order, so it is the same whatever the cores.
         let mut exported = 0.0;
-        self.marine_supply.fill(0.0);
-        for k in 0..count {
-            let i = self.flow.stack[k] as usize;
-            let node = self.nodes[k];
-            let lowering = node.top - node.z;
-            self.z[i] = node.z;
-            self.inflow[i] = node.inflow;
-            self.sediment_flux[i] =
-                (node.inflow + node.source + lowering).max(0.0) * cell_area / dt;
-            match node.kind {
-                NodeKind::Sea => self.marine_supply[i] = (node.inflow + node.source).max(0.0),
-                NodeKind::Fixed => exported += (node.inflow + node.source).max(0.0),
-                _ => {}
-            }
-            if self.base_level[i] {
-                continue;
-            }
-            if lowering < 0.0 {
-                self.cover.deposit(i, self.strat.sediment, -lowering);
-            } else if lowering > 0.0 {
-                self.cover.erode(i, lowering);
+        for node in &self.nodes {
+            if node.kind == NodeKind::Fixed {
+                exported += (node.inflow + node.source).max(0.0);
             }
         }
+        let (nodes, position, base_level, sediment) = (&self.nodes, &self.position, &self.base_level, self.strat.sediment);
+        self.z
+            .par_iter_mut()
+            .zip(self.inflow.par_iter_mut())
+            .zip(self.sediment_flux.par_iter_mut().zip(self.marine_supply.par_iter_mut()))
+            .zip(self.cover.columns())
+            .enumerate()
+            .with_min_len(PAR_CELLS)
+            .for_each(|(i, (((z, inflow), (flux, supply)), mut column))| {
+                let node = nodes[position[i] as usize];
+                let lowering = node.top - node.z;
+                *z = node.z;
+                *inflow = node.inflow;
+                *flux = (node.inflow + node.source + lowering).max(0.0) * cell_area / dt;
+                *supply = if node.kind == NodeKind::Sea { (node.inflow + node.source).max(0.0) } else { 0.0 };
+                if base_level[i] {
+                    return;
+                }
+                if lowering < 0.0 {
+                    column.deposit(sediment, -lowering);
+                } else if lowering > 0.0 {
+                    column.erode(lowering);
+                }
+            });
         exported
     }
 
@@ -1446,19 +1623,10 @@ impl Model {
 
     /// Record which material is at the surface of each cell.
     fn update_surface(&mut self) {
-        let Grid { nx, dx, .. } = self.grid;
-        for i in 0..self.z.len() {
-            // The uppermost bed thick enough to count, else the bedrock.
-            let shown = self.cover.beds(i).iter().rev().find(|b| b.thickness > VISIBLE_COVER);
-            self.material[i] = match shown {
-                Some(bed) => bed.material,
-                None => {
-                    let (x, y) = ((i % nx) as f64 * dx, (i / nx) as f64 * dx);
-                    let rock_h = self.z[i] - self.cover.total(i) - self.rock_uplift[i];
-                    self.strat.unit_below(rock_h, x, y, self.intrusion_at(i)).0
-                }
-            };
-        }
+        let rock = Rock::new(self.grid, &self.strat, &self.cover, &self.z, &self.rock_uplift, &self.intrusion);
+        self.material.par_iter_mut().enumerate().with_min_len(PAR_CELLS).for_each(|(i, material)| {
+            *material = rock.surface_material(i);
+        });
     }
 
     /// Elevation of the bedrock surface in the rock frame, m. It can only
@@ -1669,7 +1837,10 @@ pub fn diffuse_varying(
     let r = diffusivity * dt / (grid.dx * grid.dx) / substeps;
     for _ in 0..substeps as usize {
         scratch.copy_from_slice(z);
-        for y in 0..ny {
+        let scratch = &*scratch;
+        // Each cell's new height depends only on the old ones: rows can be
+        // done on separate cores.
+        z.par_chunks_mut(nx).enumerate().with_min_len(PAR_CELLS / nx.max(1)).for_each(|(y, z)| {
             let row = y * nx;
             for x in 0..nx {
                 let i = row + x;
@@ -1687,9 +1858,9 @@ pub fn diffuse_varying(
                 for j in neighbours.into_iter().flatten() {
                     change += 0.5 * (factor[i] + factor[j]) * (scratch[j] - c);
                 }
-                z[i] = c + r * change;
+                z[x] = c + r * change;
             }
-        }
+        });
     }
 }
 

@@ -551,6 +551,20 @@ against known solutions.
   the Late Cretaceous), and a high coastal flank early on. They go to the
   scenarios pass.
 
+- **Speed pass S1 to S4: a step 1.25 to 1.6 times faster.** Landslides
+  start only from the slopes too steep to stand (S1). The sea-floor solve
+  runs on four cores, with a preconditioner made of blocks that can be
+  swept apart (S2). The rivers' set-up and recording (S3) and every other
+  loop over cells (S4) run on all cores. The results do not depend on
+  the number of cores: S1, S3 and S4 leave them exactly as they were, S2
+  within the solver's tolerance. On the way, two faults in the sea-floor
+  solver were found and fixed: a limiter could rise above 1, and a tie
+  between level neighbours broke the matrix's symmetry. The margin at
+  512 x 512 takes 369 ms a step, down from 596, short of the 200 aimed
+  for. The sea floor is held back by memory rather than cores, and the
+  rivers' sweeps and flow routing cannot be shared: with shared flow the
+  drainage is one network.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -760,7 +774,7 @@ Agreed to come after the numbered slices.
     - Steepness and concavity depend on how flow is routed and on the cell
       size, which is why both sides are measured with the same code at the
       same resolution.
-- **Speed pass** (in progress). Measured first, per phase of a step, in
+- **Speed pass** (done: S1 to S4). Measured first, per phase of a step, in
   ms (16 cores available, one used):
 
   | | Step | Largest parts |
@@ -831,26 +845,65 @@ Agreed to come after the numbered slices.
     - With flow routing's priority queue (37 ms), about 130 ms of a step
       at 512 stays on one core.
 
-  Revised plan, for review:
-  - **S2. The sea floor on all cores.** Conjugate gradients with the sea
-    split into fixed blocks of rows, each with its own incomplete-Cholesky
-    factor (block Jacobi), and the products and sums spread over the
-    cores. The blocks are fixed by the map, not the number of cores, so
-    results do not depend on the machine. Within solver tolerance.
-    Multigrid only if the iterations then dominate.
-  - **S3. River set-up and recording on all cores.** Exact.
-  - **S4. Per-cell loops on all cores** (the column snapshot, uplift,
-    creep, isostasy, the surface update). Exact, except sums, which are
-    taken over fixed blocks in a fixed order so runs stay reproducible
-    whatever the number of cores.
-  - All three use `rayon`, a new dependency (with `rayon-core` and three
-    `crossbeam` crates), fetched from crates.io.
-  - *Review.*
-    - Results are checked against a bit-for-bit record of all six
-      scenarios.
-    - Speed-ups are measured on the same runs as above.
-    - The target, the margin at 512 x 512 under 200 ms a step, is now
-      borderline, because of the 130 ms that stays on one core.
+  The revised plan, agreed and done:
+  - **S2. The sea floor on several cores** (done).
+    - Conjugate gradients with a block-Jacobi incomplete-Cholesky
+      preconditioner: runs of about 4,096 unknowns, each factored as if
+      the rest of the sea were not there, so blocks can be swept on
+      separate cores. The products, updates and sums are shared out too.
+    - Sums are taken over fixed chunks and the chunks' sums added in order,
+      so results depend on the map, not the machine: they are the same to
+      the bit on 1 thread and on 16. They differ from before within the
+      solver's tolerance: by at most 2 µm in height after 900 steps of the
+      margin at 128 x 128.
+    - The blocks precondition a little worse: iterations rose by about a
+      fifth.
+    - *The solve is held back by memory, not by cores.* On this laptop
+      (Ryzen 7 5800H, 8 cores, two channels of DDR4-3200), one thread
+      already reads about 22 GB/s in it. It ran fastest on 4 to 6 threads,
+      2.4 times faster than on one at 256 and 1.6 times at 512, and slower
+      again on more. So it runs on a pool of 4 threads of its own.
+    - *Tried and dropped:* starting the first pass from the last step's
+      change. The first pass, every cell free to send, solves a different
+      problem from the limited one the last step ended on: it took 63
+      iterations either way.
+    - A step in which nothing can move (no supply, every link limited
+      shut) skips the solve; it used to iterate to rounding.
+  - **S3. River set-up and recording on all cores** (done). Exactly the
+    same results. Stream power, each cell's links and its column are laid
+    out in pieces of the drainage order, each on its own core; the result
+    is recorded cell by cell. The sediment leaving the map is still summed
+    in drainage order.
+  - **S4. Per-cell loops on all cores** (done). Exactly the same results:
+    the column snapshot, rock uplift, the rift's rates, creep (a row at a
+    time), isostasy's loads and the surface material. The one sum, the
+    mean load, is still taken in cell order. Each cell's beds can now be
+    changed on its own core (`Cover::columns`).
+  - *Review.* All six scenarios were checked against bit-for-bit records,
+    on 1 and 16 threads, and the 113 tests pass. Per step, in ms:
+
+    | | Step before | Step after | Largest parts after |
+    |---|---|---|---|
+    | escarpment, 256 | 50 | 40 | rivers 22, routing 12 |
+    | lava plateau, 256 | | 49 | rivers 22, routing 10, lava 7 |
+    | margin, 256 | 106 | 68 | sea floor 31, rivers 16, routing 10 |
+    | mountain belt, 256 | | 55 | rivers 37, routing 13 |
+    | glaciated range, 256 | 124 | 95 | rivers 36, sea floor 24, glaciers 18, routing 12 |
+    | margin, 512 | 596 | 369 | sea floor 200, rivers 92, routing 40 |
+
+    The target, the margin at 512 x 512 under 200 ms a step, is missed: it
+    is 1.6 times faster, not 3. What is left is what cores cannot share
+    here:
+    - the sea floor's eight passes, each a solve held back by memory, and
+      its limiter passes (about 50 ms at 512), which go down the slopes
+      in height order on one core;
+    - the rivers' sweeps (most of their 92 ms at 512) and flow routing's
+      priority queue (40 ms), on one core.
+  - *Left for later* (backlog): a multigrid preconditioner, which might
+    cut the sea floor's iterations several times over at the price of
+    more work in each; leaner sea-floor data (each link stored once, from
+    one end), which might cut what each iteration reads by about a third;
+    and a faster flow routing.
 
 - **Drakensberg refinement pass** (agreed for after the speed pass, which
   makes the 512 x 512 margin runs it needs cheaper). What validation (V5)
@@ -970,6 +1023,9 @@ Agreed to come after the numbered slices.
     fixed edge, where there may be no lip to climb (what limits
     overdeepening, A5); and soft shelf sediment.
   - Seen during the speed pass; there before it.
+- Speed, after the speed pass: a multigrid preconditioner for the sea
+  floor, leaner sea-floor data (each link stored once), and faster flow
+  routing. See the speed pass for what each might give.
 - Painting uplift and rock with the mouse.
 - Recording time-lapses; saving and loading runs.
 
@@ -1101,11 +1157,14 @@ Agreed to come after the numbered slices.
   the remaining plateau is lifted to about 6 km by 150 Myr. Use 256 x 256
   or larger for that scenario.
 - The mountain-belt scenario has had less scrutiny than the escarpment one.
-- Speed: with river sediment and shared flow on, a step takes about 50 ms at
-  256 x 256 on mains power (about twice that on battery), in 3 to 6 solver
-  sweeps; more while lava is erupting. An erosion threshold makes a step
-  about 2.5 times slower, because the river law has to be solved by
-  Newton's method instead of in closed form. Not parallelised.
+- Speed: with river sediment and shared flow on, a step takes 40 to 95 ms
+  at 256 x 256 depending on the scenario, and 369 ms for the margin at
+  512 x 512 (an 8-core laptop on mains power; about twice that on
+  battery). More while lava is erupting. An erosion threshold makes a
+  step about 2.5 times slower, because the river law has to be solved by
+  Newton's method instead of in closed form. The per-cell work is shared
+  between cores (speed pass); the rivers' sweeps and flow routing run on
+  one, and the sea floor on four, held back by memory.
 - The GNU toolchain on Windows links a C maths library whose `ln`, `exp`
   and `pow` are about ten times slower than usual; the hot paths use the
   pure-Rust `libm` crate instead.

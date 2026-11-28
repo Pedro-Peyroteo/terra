@@ -53,6 +53,7 @@
 //! a kinematic stand-in for flexural fault-block models (e.g. Kusznir et
 //! al. 1991).
 
+use rayon::prelude::*;
 use crate::climate::SECONDS_PER_YEAR;
 use crate::Grid;
 use std::f64::consts::PI;
@@ -195,11 +196,11 @@ impl Rift {
         let cooled = |t: f64| if t > self.end { 1.0 - (-(t - self.end) / tau).exp() } else { 0.0 };
         let cooling = (cooled(from + dt) - cooled(from)) / dt;
         let necks = flexural && self.necking > 0.0;
-        for (i, rate) in out.iter_mut().enumerate() {
+        out.par_iter_mut().zip(push.par_iter_mut()).enumerate().with_min_len(4096).for_each(|(i, (rate, push))| {
             let pull = if necks { self.necking_pull(i).max(self.initial[i]) } else { self.initial[i] };
             *rate = rifting * (self.faulting[i] - pull) / duration - cooling * self.thermal[i];
-            push[i] = rifting * (pull - self.initial[i]) / duration;
-        }
+            *push = rifting * (pull - self.initial[i]) / duration;
+        });
     }
 
     /// The faults' combined motion at each cell over the whole rifting, m.

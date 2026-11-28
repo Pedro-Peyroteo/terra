@@ -6,6 +6,8 @@
 //! it. On top of the bedrock sits the cover: a stack of beds laid down during
 //! the run (sediment now, lava later), stored per cell.
 
+use rayon::prelude::*;
+
 /// Bulk density of average continental crust, kg/m³. Loads on the plate are
 /// counted as thicknesses of crust of this density.
 pub const CRUST_DENSITY: f64 = 2700.0;
@@ -249,14 +251,17 @@ impl Cover {
 
     /// Lay `thickness` metres of `material` on top of cell `i`.
     pub fn deposit(&mut self, i: usize, material: u8, thickness: f64) {
-        if thickness < MIN_BED {
-            return;
-        }
-        self.total[i] += thickness;
-        match self.beds[i].last_mut() {
-            Some(top) if top.material == material => top.thickness += thickness,
-            _ => self.beds[i].push(Bed { material, thickness }),
-        }
+        self.column(i).deposit(material, thickness);
+    }
+
+    /// Cell `i`'s cover, to change on its own.
+    fn column(&mut self, i: usize) -> Column<'_> {
+        Column { beds: &mut self.beds[i], total: &mut self.total[i] }
+    }
+
+    /// Every cell's cover, in cell order, to change on separate cores.
+    pub fn columns(&mut self) -> impl IndexedParallelIterator<Item = Column<'_>> {
+        self.beds.par_iter_mut().zip(self.total.par_iter_mut()).map(|(beds, total)| Column { beds, total })
     }
 
     /// Mass of the beds on cell `i` per unit area, kg/m².
@@ -276,19 +281,45 @@ impl Cover {
     /// Strip up to `depth` metres off the top of cell `i`. Returns the depth
     /// that could not be met from cover and must come out of the bedrock.
     pub fn erode(&mut self, i: usize, depth: f64) -> f64 {
+        self.column(i).erode(depth)
+    }
+}
+
+/// One cell's cover.
+pub struct Column<'a> {
+    beds: &'a mut Vec<Bed>,
+    total: &'a mut f64,
+}
+
+impl Column<'_> {
+    /// Lay `thickness` metres of `material` on top.
+    pub fn deposit(&mut self, material: u8, thickness: f64) {
+        if thickness < MIN_BED {
+            return;
+        }
+        *self.total += thickness;
+        match self.beds.last_mut() {
+            Some(top) if top.material == material => top.thickness += thickness,
+            _ => self.beds.push(Bed { material, thickness }),
+        }
+    }
+
+    /// Strip up to `depth` metres off the top. Returns the depth that could
+    /// not be met from cover and must come out of the bedrock.
+    pub fn erode(&mut self, depth: f64) -> f64 {
         let mut left = depth;
         while left > 0.0 {
-            let Some(top) = self.beds[i].last_mut() else { break };
+            let Some(top) = self.beds.last_mut() else { break };
             if top.thickness - left > MIN_BED {
                 top.thickness -= left;
                 left = 0.0;
             } else {
                 left = (left - top.thickness).max(0.0);
-                self.beds[i].pop();
+                self.beds.pop();
             }
         }
         // Recompute rather than subtract, so rounding cannot accumulate.
-        self.total[i] = self.beds[i].iter().map(|b| b.thickness).sum();
+        *self.total = self.beds.iter().map(|b| b.thickness).sum();
         left
     }
 }
