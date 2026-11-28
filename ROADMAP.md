@@ -769,14 +769,26 @@ Agreed to come after the numbered slices.
     the map's size chosen apart from its resolution (feature pass) they
     let the margin scenario hold its whole 183 Myr, which a 102 km map
     cannot (A6).
+- **Drakensberg refinement pass** (agreed for after the speed pass, which
+  makes the 512 x 512 margin runs it needs cheaper). What validation (V5)
+  left off, all of it history the scenarios lack rather than settings left
+  to tune:
+  - *The plateau too smooth on a wide map.* On a 205 km map the plateau
+    runs 94 km behind the crest, and the interior's falling base level has
+    not worked that far into the basalt since the Cretaceous (median slope
+    0.05 against the real 0.16). An interior base level that falls fastest
+    in the Late Cretaceous (1.7 ± 0.5 km since 78 Ma west of Lesotho; Brown
+    et al. 2002) rather than steadily may be the fix; checked with the
+    held-out swath, as before.
+  - *The early exhumation of the coast.* At least 4.5 km has been removed
+    near the coast since breakup, where the margin scenario removes under
+    2 km: it needs a high coastal flank early on.
+  - *The land below the escarpment too low.* The Little Berg and foothills
+    stand 1.7 to 1.8 km, 15 to 35 km in front of the crest; the model's
+    land there is 0.6 to 0.9 km.
 - **Scenarios pass.** More starting points, each with its settings taken
   from published values (uplift rates, rock types, climate) and cited in
-  the scenario. The Drakensberg scenarios first need two pieces of
-  history that validation (V5) found missing: an interior base level that
-  falls fastest in the Late Cretaceous (1.7 ± 0.5 km since 78 Ma west of
-  Lesotho; Brown et al. 2002), and a high coastal flank early on (at least
-  4.5 km removed near the coast since breakup). Candidates, some needing
-  accuracy-pass work first:
+  the scenario. Candidates, some needing accuracy-pass work first:
   - an old range wearing down after uplift stops (Appalachian-style);
   - a layered plateau cut by a river whose base level falls (Colorado
     Plateau-style canyons);
