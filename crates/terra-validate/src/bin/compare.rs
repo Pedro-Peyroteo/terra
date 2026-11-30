@@ -4,9 +4,14 @@
 //! zone by zone.
 //!
 //! ```text
-//! cargo run --release -p terra-validate --bin compare -- <escarpment|margin> <size> [seed] [cap] [lowland]
-//!     [threshold] [creep] [cap-creep] [interior]
+//! cargo run --release -p terra-validate --bin compare -- <escarpment|margin|drakensberg> <size> [seed] [cap]
+//!     [lowland] [threshold] [creep] [cap-creep] [interior]
 //! ```
+//!
+//! `size` is a number of cells a side, or a width and a height such as
+//! `1000x150`. The Drakensberg margin needs a long strip (at least 830
+//! cells); `MONOCLINE_DROP`, in metres, overrides how far its land is bent
+//! down toward the rift.
 //!
 //! `cap` and `lowland` multiply the erodibility of the escarpment's cap
 //! rocks (the flood basalt and the massive sandstone) and of the weaker
@@ -18,7 +23,8 @@
 //!
 //! Ages are millions of years before present on each scenario's clock: the
 //! escarpment scenario starts 150 Ma, the margin (flood basalt to
-//! escarpment) 183 Ma, and both run to the present.
+//! escarpment) and the Drakensberg margin 183 Ma, and all run to the
+//! present.
 //!
 //! Published values compared with:
 //! * Fleming et al. (1999), cosmogenic chlorine-36 in basalt, southern
@@ -32,6 +38,7 @@
 //! * van der Beek et al. (2002), a surface-process model fitted to those
 //!   data: the escarpment has retreated less than 25 km since breakup.
 
+use terra_core::scenario::{drakensberg_margin, MONOCLINE_DROP};
 use terra_core::{Model, Scenario};
 use terra_validate::measure::{Report, Terrain};
 
@@ -68,16 +75,33 @@ fn main() {
     let (scenario, start) = match args.first().map(String::as_str) {
         Some("escarpment") => (Scenario::Escarpment, 150.0),
         Some("margin") => (Scenario::BasaltToEscarpment, 183.0),
-        other => panic!("unknown scenario {other:?}: use escarpment or margin"),
+        Some("drakensberg") => (Scenario::DrakensbergMargin, 183.0),
+        other => panic!("unknown scenario {other:?}: use escarpment, margin or drakensberg"),
     };
-    let size: usize = args.get(1).map_or(256, |s| s.parse().expect("size"));
+    let (nx, ny): (usize, usize) = match args.get(1) {
+        None => (256, 256),
+        Some(s) => match s.split_once('x') {
+            Some((w, h)) => (w.parse().expect("width"), h.parse().expect("height")),
+            None => {
+                let size = s.parse().expect("size");
+                (size, size)
+            }
+        },
+    };
     let seed: u64 = args.get(2).map_or(1, |s| s.parse().expect("seed"));
     let cap: f64 = args.get(3).map_or(1.0, |s| s.parse().expect("cap multiplier"));
     let lowland: f64 = args.get(4).map_or(1.0, |s| s.parse().expect("lowland multiplier"));
     let threshold: Option<f64> = args.get(5).map(|s| s.parse().expect("threshold slope"));
     let creep: Option<f64> = args.get(6).map(|s| s.parse().expect("hillslope diffusivity"));
     let cap_creep: Option<f64> = args.get(7).map(|s| s.parse().expect("cap creep multiplier"));
-    let mut model = scenario.build(size, size, seed);
+    let mut model = match scenario {
+        Scenario::DrakensbergMargin => {
+            let drop = std::env::var("MONOCLINE_DROP").map_or(MONOCLINE_DROP, |s| s.parse().expect("monocline drop, m"));
+            println!("land bent down {drop} m toward the rift");
+            drakensberg_margin(nx, ny, seed, drop)
+        }
+        _ => scenario.build(nx, ny, seed),
+    };
     if let Some(slope) = threshold {
         model.params.critical_slope = slope;
         println!("landslide threshold slope {slope}");
@@ -110,7 +134,7 @@ fn main() {
         println!("cap rocks' erodibility x {cap}, the mudstones' x {lowland}");
     }
     let age = |model: &Model| start - model.time / 1.0e6;
-    println!("{} at {size} x {size} cells of {} m, from {start} Ma to the present", scenario.name(), model.grid.dx);
+    println!("{} at {nx} x {ny} cells of {} m, from {start} Ma to the present", scenario.name(), model.grid.dx);
     println!();
     println!("   age  crest from west  crest   plateau  in front  face   coast in front");
 

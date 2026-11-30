@@ -134,6 +134,43 @@ impl Fault {
     }
 }
 
+/// A monocline: the land and its rocks bent down toward the sea beyond a
+/// hinge line, as the Karoo rocks are along the KwaZulu-Natal coast (the
+/// Natal monocline, an east-dipping flexure of Early Jurassic age; it may
+/// instead be a set of seaward-tilted fault blocks, which at the model's
+/// cell size is much the same). Like the faults, it is kinematic.
+#[derive(Clone, Copy, Debug)]
+pub struct Monocline {
+    /// End points of the hinge line, metres.
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    /// A map direction pointing seaward (it need not be a unit vector).
+    pub seaward: (f64, f64),
+    /// How far the land has gone down where the bend ends, m.
+    pub drop: f64,
+    /// Distance seaward of the hinge over which the bend takes place, m;
+    /// beyond it the land is down by the whole drop.
+    pub width: f64,
+}
+
+impl Monocline {
+    /// Vertical motion at map point `(x, y)` as a fraction of the drop:
+    /// 0 landward of the hinge, falling smoothly to -1 at `width` seaward.
+    pub fn profile(&self, x: f64, y: f64) -> f64 {
+        let (ax, ay) = self.from;
+        let (bx, by) = (self.to.0 - ax, self.to.1 - ay);
+        // Distance seaward of the hinge's line, along the seaward normal.
+        let (mut nx, mut ny) = (-by, bx);
+        if nx * self.seaward.0 + ny * self.seaward.1 < 0.0 {
+            (nx, ny) = (-nx, -ny);
+        }
+        let length = (nx * nx + ny * ny).sqrt();
+        let seaward = ((x - ax) * nx + (y - ay) * ny) / length;
+        let t = (seaward / self.width).clamp(0.0, 1.0);
+        -(t * t * (3.0 - 2.0 * t))
+    }
+}
+
 /// A rifting episode over the map.
 pub struct Rift {
     /// Rifting lasts from `start` to `end`, years of model time; cooling
@@ -165,6 +202,16 @@ impl Rift {
             })
             .collect();
         Self { start, end, beta, faults, necking: 0.0, initial, thermal, faulting }
+    }
+
+    /// The same rift with the land beside it bent down toward it as it
+    /// rifts.
+    pub fn with_monocline(mut self, grid: &Grid, monocline: Monocline) -> Self {
+        for (i, motion) in self.faulting.iter_mut().enumerate() {
+            let (x, y) = ((i % grid.nx) as f64 * grid.dx, (i / grid.nx) as f64 * grid.dx);
+            *motion += monocline.drop * monocline.profile(x, y);
+        }
+        self
     }
 
     /// The same rift necking about a strong level `depth` metres down.
@@ -230,6 +277,35 @@ mod tests {
         assert_eq!(initial_subsidence(1.0), 0.0);
         assert!(initial_subsidence(4.0) > initial_subsidence(2.0));
         assert!(thermal_subsidence(4.0) > thermal_subsidence(2.0));
+    }
+
+    #[test]
+    fn a_monocline_bends_the_land_down_seaward_of_its_hinge() {
+        let monocline = Monocline {
+            from: (100_000.0, 0.0),
+            to: (100_000.0, 50_000.0),
+            seaward: (1.0, 0.0),
+            drop: 1000.0,
+            width: 200_000.0,
+        };
+        // Landward of the hinge, and at it: no motion.
+        assert_eq!(monocline.profile(50_000.0, 20_000.0), 0.0);
+        assert_eq!(monocline.profile(100_000.0, 20_000.0), 0.0);
+        // Halfway across the bend, half the drop; beyond it, all of it.
+        assert!((monocline.profile(200_000.0, 20_000.0) + 0.5).abs() < 1.0e-12);
+        assert_eq!(monocline.profile(300_000.0, 20_000.0), -1.0);
+        assert_eq!(monocline.profile(400_000.0, 49_000.0), -1.0);
+        // Steadily down from the hinge seaward.
+        let profile: Vec<f64> = (0..=40).map(|k| monocline.profile(100_000.0 + 5_000.0 * k as f64, 0.0)).collect();
+        assert!(profile.windows(2).all(|w| w[1] <= w[0]));
+        // The same whichever way the hinge is drawn.
+        let reversed = Monocline { from: monocline.to, to: monocline.from, ..monocline };
+        assert_eq!(reversed.profile(150_000.0, 10_000.0), monocline.profile(150_000.0, 10_000.0));
+        // Added to the rift's motion, scaled by the drop.
+        let grid = Grid::new(100, 4, 4000.0);
+        let rift = Rift::new(&grid, 0.0, 1.0e6, vec![1.0; grid.len()], vec![]).with_monocline(&grid, monocline);
+        assert!((rift.fault_motion()[75] + 1000.0).abs() < 1.0e-9);
+        assert_eq!(rift.fault_motion()[10], 0.0);
     }
 
     #[test]

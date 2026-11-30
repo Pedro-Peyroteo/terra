@@ -2,7 +2,7 @@
 
 use crate::lava::{Fissure, Volcanism};
 use crate::model::{Model, Params};
-use crate::rift::{Fault, Rift};
+use crate::rift::{Fault, Monocline, Rift};
 use crate::noise;
 use crate::strat::{Layer, Material, Stratigraphy};
 use crate::Grid;
@@ -22,6 +22,12 @@ pub enum Scenario {
     GlaciatedRange,
     /// A uniformly uplifting block of uniform rock: the textbook test case.
     UpliftingBlock,
+    /// The flood basalt to escarpment story laid out like the KwaZulu-Natal
+    /// margin, for comparing with the Drakensberg: a long strip from the
+    /// interior to the rift, the divide the escarpment grows from standing
+    /// 200 km inland of it. Needs a map at least 830 cells (332 km) long;
+    /// not among [`Scenario::ALL`], whose maps can be small and square.
+    DrakensbergMargin,
 }
 
 impl Scenario {
@@ -42,6 +48,7 @@ impl Scenario {
             Scenario::MountainBelt => "Mountain belt",
             Scenario::GlaciatedRange => "Glaciated range",
             Scenario::UpliftingBlock => "Uplifting block",
+            Scenario::DrakensbergMargin => "Drakensberg margin",
         }
     }
 
@@ -80,6 +87,13 @@ impl Scenario {
                 "Uniform rock, uniform uplift, sea on all sides. Relief grows until \
                  erosion balances uplift everywhere."
             }
+            Scenario::DrakensbergMargin => {
+                "Flood basalt to escarpment, laid out like the KwaZulu-Natal margin: \
+                 as the margin rifts, the land bends down toward it over 200 km, so \
+                 the divide the escarpment grows from stands far inland, as it does \
+                 there. A long strip, like a swath across the Drakensberg. Model time \
+                 0 stands for 183 million years ago."
+            }
         }
     }
 
@@ -92,6 +106,7 @@ impl Scenario {
             Scenario::MountainBelt => mountain_belt(nx, ny, seed),
             Scenario::GlaciatedRange => glaciated_range(nx, ny, seed),
             Scenario::UpliftingBlock => uplifting_block(nx, ny, seed),
+            Scenario::DrakensbergMargin => drakensberg_margin(nx, ny, seed, MONOCLINE_DROP),
         }
     }
 }
@@ -431,11 +446,96 @@ fn karoo_rocks() -> (Stratigraphy, u8, u8) {
 fn basalt_to_escarpment(nx: usize, ny: usize, seed: u64) -> Model {
     let grid = Grid::new(nx, ny, 400.0);
     let (width, height) = grid.extent();
+    let mut model = karoo_plain(grid, seed);
+
+    // Flood basalt over 2 million years, about 1.2 km deep on average, from
+    // fissures trending a little west of north; as in the lava plateau.
+    let fissure = |x0: f64, y0: f64, x1: f64, y1: f64| Fissure {
+        from: (x0 * width, y0 * height),
+        to: (x1 * width, y1 * height),
+    };
+    let fissures = vec![
+        fissure(0.20, 0.10, 0.14, 0.50),
+        fissure(0.42, 0.06, 0.36, 0.46),
+        fissure(0.64, 0.18, 0.57, 0.60),
+        fissure(0.32, 0.52, 0.27, 0.86),
+        fissure(0.84, 0.12, 0.80, 0.44),
+    ];
+    model.volcanism = Some(flood_basalt(&model.grid, fissures, seed));
+
+    // Rifting from 3 to 25 million years. Stretching grows from nothing at a
+    // hinge just east of the middle to a factor of 4 at the east edge, where
+    // the continent finally breaks; three normal faults step the margin down
+    // toward the east.
+    let beta: Vec<f64> = (0..grid.len())
+        .map(|i| {
+            let x = (i % nx) as f64 / (nx - 1) as f64;
+            1.0 + 3.0 * smoothstep((x - 0.55) / 0.45)
+        })
+        .collect();
+    let faults = vec![rift_fault(0.62 * width, height), rift_fault(0.72 * width, height), rift_fault(0.82 * width, height)];
+    // The lithosphere necks about a level 10 km down, the shallow end of
+    // the 10 to 25 km found at rifted margins (Kooi et al. 1992): the push
+    // back from the necking lifts the land beside the rift about a
+    // kilometre (accuracy pass A6). Deeper necking lifts it more than the
+    // 1 to 2 km seen at most margins.
+    model.rift = Some(Rift::new(&model.grid, RIFT_START, RIFT_END, beta, faults).with_necking(NECKING_DEPTH));
+    model
+}
+
+/// The margin scenario's rifting, years of model time (3 to 25 Myr, 180 to
+/// 158 Ma). When this margin broke up is debated: recent work puts the
+/// birth of the ocean off KwaZulu-Natal at about 165 to 160 Ma, after a
+/// plume phase about 180 Ma (Roche et al.), where older readings of the
+/// Natal Valley's magnetic anomalies put spreading there at about 133 to
+/// 125 Ma (Goodlad et al. 1982; Tikku et al. 2000).
+const RIFT_START: f64 = 3.0e6;
+const RIFT_END: f64 = 25.0e6;
+
+/// One of the margin's normal faults, running the length of the map at
+/// `x` metres from the west edge, its hanging wall to the east.
+fn rift_fault(x: f64, height: f64) -> Fault {
+    Fault {
+        from: (x, 0.0),
+        to: (x, height),
+        hanging_wall: (1.0, 0.0),
+        throw: 1200.0,
+        footwall_ratio: 0.25,
+        decay: 6000.0,
+    }
+}
+
+/// About 1.2 km of flood basalt, on average over the map, from `fissures`
+/// over 2 million years from 0.2 Myr, with the Karoo rocks' dolerite left in
+/// the feeders.
+fn flood_basalt(grid: &Grid, fissures: Vec<Fissure>, seed: u64) -> Volcanism {
+    let (n, ny) = (grid.len(), grid.ny);
+    let cell_area = grid.dx * grid.dx;
+    let (start, end) = (0.2e6, 2.2e6);
+    let volume = 1200.0 * n as f64 * cell_area;
+    let (_, lava, dolerite) = karoo_rocks();
+    Volcanism::new(
+        n,
+        fissures,
+        lava,
+        Some(dolerite),
+        (start, end),
+        volume / (end - start),
+        15.0,
+        3.0 * ny as f64 * 15.0 * cell_area,
+        (4000.0, 2000.0),
+        seed,
+    )
+}
+
+/// The Karoo plain the margin scenarios start from: about 800 m up,
+/// draining gently to both edges (west to the continental interior, east
+/// to land that is still part of the same continent, the other side of
+/// Gondwana), with the margin's settings.
+fn karoo_plain(grid: Grid, seed: u64) -> Model {
+    let (nx, ny) = (grid.nx, grid.ny);
     let n = grid.len();
 
-    // A broad interior plain about 800 m up, draining gently to both edges:
-    // west to the continental interior, east to land that is still part of
-    // the same continent (the other side of Gondwana).
     let mut z = vec![0.0; n];
     let mut base = vec![false; n];
     for y in 0..ny {
@@ -450,7 +550,7 @@ fn basalt_to_escarpment(nx: usize, ny: usize, seed: u64) -> Model {
             }
         }
     }
-    let (strat, lava, dolerite) = karoo_rocks();
+    let (strat, _, _) = karoo_rocks();
 
     let params = Params {
         dt: 50_000.0,
@@ -494,61 +594,81 @@ fn basalt_to_escarpment(nx: usize, ny: usize, seed: u64) -> Model {
     };
     let mut model = Model::new(grid, z, base, vec![0.0; n], strat, params);
     model.fill_depressions();
+    model
+}
 
-    // Flood basalt over 2 million years, about 1.2 km deep on average, from
-    // fissures trending a little west of north; as in the lava plateau.
-    let fissure = |x0: f64, y0: f64, x1: f64, y1: f64| Fissure {
-        from: (x0 * width, y0 * height),
-        to: (x1 * width, y1 * height),
-    };
-    let fissures = vec![
-        fissure(0.20, 0.10, 0.14, 0.50),
-        fissure(0.42, 0.06, 0.36, 0.46),
-        fissure(0.64, 0.18, 0.57, 0.60),
-        fissure(0.32, 0.52, 0.27, 0.86),
-        fissure(0.84, 0.12, 0.80, 0.44),
-    ];
-    let cell_area = grid.dx * grid.dx;
-    let (start, end) = (0.2e6, 2.2e6);
-    let volume = 1200.0 * n as f64 * cell_area;
-    model.volcanism = Some(Volcanism::new(
-        n,
-        fissures,
-        lava,
-        Some(dolerite),
-        (start, end),
-        volume / (end - start),
-        15.0,
-        3.0 * ny as f64 * 15.0 * cell_area,
-        (4000.0, 2000.0),
-        seed,
-    ));
+/// How far the land is bent down toward the rift in the Drakensberg margin
+/// scenario, m. Not measured: in Pondoland and Zululand the monocline takes
+/// Beaufort and even Stormberg beds below sea level, and in Natal its dips
+/// are gentler. A guess of the right order. At half of it or this, the
+/// escarpment still forms beside the coast; at twice, the divide stays
+/// inland but no wall forms there (Drakensberg refinement pass, R1).
+pub const MONOCLINE_DROP: f64 = 1000.0;
+/// The Drakensberg margin's layout, m from the map's east edge: the rift's
+/// hinge, where stretching starts, and its three faults, as on the margin
+/// scenario's 205 km map; then the divide, the hinge of the monocline,
+/// 200 km inland of the rift, where Brown et al. (2002) put the drainage
+/// divide the escarpment grew from (just east of where it stands now, about
+/// 195 km from the coast on the south swath). The plateau behind it runs to
+/// the west edge, about 100 km on the swaths.
+const RIFT_HINGE: f64 = 92_000.0;
+const RIFT_FAULTS: [f64; 3] = [78_000.0, 57_000.0, 37_000.0];
+const DIVIDE: f64 = RIFT_HINGE + 200_000.0;
+/// Elastic thickness of the plate beneath this margin, m: van der Beek et
+/// al. (2002), modelling its landscape against the fission-track data,
+/// needed "a relatively low flexural rigidity", about 10 km. (The other
+/// Karoo scenarios use 25 km, a moderate plate for a rifted margin.)
+const DRAKENSBERG_PLATE: f64 = 10_000.0;
 
-    // Rifting from 3 to 25 million years. Stretching grows from nothing at a
-    // hinge just east of the middle to a factor of 4 at the east edge, where
-    // the continent finally breaks; three normal faults step the margin down
-    // toward the east.
-    let beta: Vec<f64> = (0..n)
-        .map(|i| {
-            let x = (i % nx) as f64 / (nx - 1) as f64;
-            1.0 + 3.0 * smoothstep((x - 0.55) / 0.45)
+/// The flood basalt to escarpment story laid out like the KwaZulu-Natal
+/// margin, with the land bent down by `drop` metres toward the rift.
+pub fn drakensberg_margin(nx: usize, ny: usize, seed: u64, drop: f64) -> Model {
+    let grid = Grid::new(nx, ny, 400.0);
+    let (width, height) = grid.extent();
+    assert!(
+        width >= DIVIDE + 40_000.0,
+        "the Drakensberg margin needs a map at least {} cells long, for some plateau behind its divide",
+        ((DIVIDE + 40_000.0) / grid.dx).ceil()
+    );
+    let mut model = karoo_plain(grid, seed);
+    model.params.elastic_thickness = DRAKENSBERG_PLATE;
+
+    // Flood basalt from fissures trending a little west of north, about
+    // 40 km apart along the strip, as far apart as on the margin's map.
+    let count = (width / 40_000.0).round().max(1.0) as usize;
+    let fissures = (0..count)
+        .map(|k| {
+            let x = (k as f64 + 0.5) * width / count as f64;
+            let (lower, upper) = if k % 2 == 0 { (0.08, 0.62) } else { (0.38, 0.92) };
+            Fissure { from: (x + 0.03 * height, lower * height), to: (x - 0.03 * height, upper * height) }
         })
         .collect();
-    let fault = |x: f64| Fault {
-        from: (x * width, 0.0),
-        to: (x * width, height),
-        hanging_wall: (1.0, 0.0),
-        throw: 1200.0,
-        footwall_ratio: 0.25,
-        decay: 6000.0,
+    model.volcanism = Some(flood_basalt(&model.grid, fissures, seed));
+
+    // The margin's rift, measured from the east edge, and the land bending
+    // down toward it from the divide as it rifts.
+    let hinge = width - RIFT_HINGE;
+    let beta: Vec<f64> = (0..model.grid.len())
+        .map(|i| {
+            let x = (i % nx) as f64 * model.grid.dx;
+            1.0 + 3.0 * smoothstep((x - hinge) / RIFT_HINGE)
+        })
+        .collect();
+    let faults = RIFT_FAULTS.iter().map(|&from_east| rift_fault(width - from_east, height)).collect();
+    let divide = width - DIVIDE;
+    let monocline = Monocline {
+        from: (divide, 0.0),
+        to: (divide, height),
+        seaward: (1.0, 0.0),
+        drop,
+        width: hinge - divide,
     };
-    let faults = vec![fault(0.62), fault(0.72), fault(0.82)];
-    // The lithosphere necks about a level 10 km down, the shallow end of
-    // the 10 to 25 km found at rifted margins (Kooi et al. 1992): the push
-    // back from the necking lifts the land beside the rift about a
-    // kilometre (accuracy pass A6). Deeper necking lifts it more than the
-    // 1 to 2 km seen at most margins.
-    model.rift = Some(Rift::new(&model.grid, 3.0e6, 25.0e6, beta, faults).with_necking(NECKING_DEPTH));
+    let grid = model.grid;
+    model.rift = Some(
+        Rift::new(&grid, RIFT_START, RIFT_END, beta, faults)
+            .with_monocline(&grid, monocline)
+            .with_necking(NECKING_DEPTH),
+    );
     model
 }
 

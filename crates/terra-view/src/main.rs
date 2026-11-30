@@ -49,7 +49,7 @@ fn default_stop(scenario: Scenario) -> f64 {
     match scenario {
         Scenario::Escarpment => 150.0,
         Scenario::LavaPlateau => 40.0,
-        Scenario::BasaltToEscarpment => 183.0,
+        Scenario::BasaltToEscarpment | Scenario::DrakensbergMargin => 183.0,
         Scenario::MountainBelt => 30.0,
         Scenario::GlaciatedRange => 10.0,
         Scenario::UpliftingBlock => 20.0,

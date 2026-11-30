@@ -1966,3 +1966,28 @@ fn flood_basalt_rifts_into_a_margin() {
     let episode = model.volcanism.as_ref().unwrap();
     assert_eq!(episode.lost, 0.0, "no lava should leave through the inland edges");
 }
+
+/// The Drakensberg margin is laid out from its east edge, so it needs a long
+/// map: the rift, 200 km of land bending down toward it, and some plateau.
+#[test]
+#[should_panic(expected = "the Drakensberg margin needs a map at least")]
+fn the_drakensberg_margin_needs_a_long_map() {
+    Scenario::DrakensbergMargin.build(256, 256, 1);
+}
+
+/// Its land is bent down toward the rift from the divide, 292 km in from
+/// the east edge: not at all behind the divide, and half the drop halfway to
+/// the rift's hinge (92 km in).
+#[test]
+fn the_drakensberg_margin_bends_down_from_its_divide() {
+    let model = Scenario::DrakensbergMargin.build(900, 8, 1);
+    let motion = model.rift.as_ref().expect("a rift").fault_motion();
+    let width = 900.0 * 400.0;
+    let at = |from_east: f64| motion[((width - from_east) / 400.0).round() as usize];
+    // (The faults' motion fades with distance but never quite to nothing.)
+    assert!(at(320_000.0).abs() < 1.0e-6, "behind the divide: {}", at(320_000.0));
+    assert!(at(292_000.0).abs() < 1.0e-6, "at the divide: {}", at(292_000.0));
+    let drop = terra_core::scenario::MONOCLINE_DROP;
+    assert!((at(192_000.0) + 0.5 * drop).abs() < 1.0, "halfway: {}", at(192_000.0));
+    assert!(at(242_000.0) > at(192_000.0) && at(192_000.0) > at(142_000.0), "steadily down toward the rift");
+}

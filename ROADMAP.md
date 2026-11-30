@@ -905,7 +905,8 @@ Agreed to come after the numbered slices.
     one end), which might cut what each iteration reads by about a third;
     and a faster flow routing.
 
-- **Drakensberg refinement pass** (planned; for review). What validation
+- **Drakensberg refinement pass** (in progress: R1 done, the rest to
+  review again after it). What validation
   (V5) left off: the plateau too smooth on a wide map, the coast's early
   exhumation missing, and the land below the escarpment too low.
 
@@ -947,25 +948,71 @@ Agreed to come after the numbered slices.
   history and geometry, not settings, so nothing is fitted by sweeping.
 
   The plan:
-  - **R1. A margin laid out like the real one.** A Drakensberg margin
-    scenario, laid out in kilometres from its edges rather than as
-    fractions of the map:
-    - about 100 km of plateau behind the divide, as on the swaths (the
-      crest is 96 and 121 km from their west edges);
-    - about 200 km of land between the divide and the coast, the Karoo
-      rocks bending gently down toward the coast as they do in
-      KwaZulu-Natal (to be looked up and cited);
-    - the rift and its faults at the coast, stretching from the Early
-      Cretaceous to spreading at about 125 Ma, after the eruptions at
-      183 Ma (the rifting's start to be looked up);
-    - a strip about 360 km long and 51 km across (900 x 128 cells of
-      400 m), like a swath, so about ten minutes a run. `compare` takes
-      a width and a height.
+  - **R1. A margin laid out like the real one** (done; it did not get
+    there, and showed why).
+    - *What was built.*
+      - A Drakensberg margin scenario laid out in kilometres from its east
+        edge: the rift and its faults as on the 205 km map, then 200 km of
+        land bending down toward the rift from a divide, and the plateau
+        behind it. A strip of 1000 x 150 cells (400 x 60 km), like a
+        swath. Six runs at a time take about 40 minutes.
+      - The bend is the Natal monocline: north of about 31.5°S the Karoo
+        basin is folded down toward the east by an east-dipping flexure of
+        Early Jurassic age (USGS), taking Beaufort and even Stormberg beds
+        below sea level near the coast in Pondoland and Zululand. A later
+        review prefers seaward-tilted fault blocks, which at 400 m cells
+        come to much the same. It is kinematic, like the faults
+        (`rift::Monocline`). How far it drops the land is not published,
+        so runs tried 0.5, 1 and 2 km.
+      - The plate is 10 km thick here, where the other Karoo scenarios
+        use 25. van der Beek et al. (2002), modelling this margin against
+        the fission-track data, needed "a relatively low flexural
+        rigidity", about 10 km. They also found the margin tectonically
+        stable since breakup, and the inland stripping driven by a fall of
+        base level, perhaps the Orange River cutting back, 40 to 50 Myr
+        after breakup (R2).
+      - The rifting keeps its dates, 180 to 158 Ma. When this margin broke
+        up is debated: recent work puts the birth of the ocean off
+        KwaZulu-Natal at about 165 to 160 Ma (Roche et al.), and older
+        readings of the Natal Valley's magnetic anomalies about 133 to
+        125 Ma (Goodlad et al. 1982; Tikku et al. 2000).
+      - `compare` takes the scenario and a width and height
+        (`drakensberg 1000x150`).
+    - *What it found, at 0 Ma:*
 
-    The general margin scenario stays as it is, for the viewer, whose
-    maps are square (map sizes are the feature pass). Expected, and to be
-    checked: higher land in front, more rock removed near the coast, and
-    the burst near the coast coming at breakup.
+      | Plate, drop | Coast in front | Crest | Land in front | Face | Off the coast since 130 Ma |
+      |---|---|---|---|---|---|
+      | 25 km, 0.5 km | 26 km | 2.37 km | 0.29 km | 0.144 | 1.5 km |
+      | 25 km, 1 km | 25 km | 1.92 km | 0.19 km | 0.125 | 1.1 km |
+      | 25 km, 2 km | 210 km | 2.16 km | 1.57 km | 0.045 | 0.6 km |
+      | 10 km, 0.5 km | 25 km | 2.04 km | 0.30 km | 0.127 | 1.2 km |
+      | 10 km, 1 km | 40 km | 1.38 km | 0.38 km | 0.071 | 0.8 km |
+      | 10 km, 2 km | 139 km | 1.86 km | 1.33 km | 0.043 | 0.3 km |
+      | 10 km, 0.5 km, no necking | 54 km | 2.08 km | 0.82 km | 0.088 | 1.0 km |
+      | Drakensberg (south swath) | 195 km | 3.08 km | 1.83 km | 0.10 | at least 4.5 km |
+
+      - With the divide far enough inland, the land in front stands as
+        high as the real land (1.3 to 1.6 km against 1.8): the
+        coast-distance idea holds.
+      - But the model makes no wall at an inland divide. With the coastal
+        land bent down enough to keep the divide inland, rivers have too
+        little height to carve one (a face of 0.04 against 0.10). With it
+        bent less, the wall forms beside the coast. It then retreats at
+        the slow rate V5 calibrated (60 to 90 m/Myr now), only about
+        15 km since 130 Ma. Taking away the rift flank's necking does not
+        change that.
+      - In every run the coast loses 0.3 to 1.5 km, not 4.5.
+    - *Why, as far as it can be told.* Brown et al.'s history needs the
+      whole 200 km seaward of the divide cut down fast after breakup (at
+      least 4.5 km at the coast; 95 m/Myr 30 km seaward in the Late
+      Cretaceous), while the wall stays where it formed. In the model, the
+      rocks beneath the red mudstone are one unit. V5 fitted it, as
+      resistant as the basalt, to today's slow erosion seaward of the
+      escarpment, which is in the hard rocks now exposed there: Natal Group
+      sandstone and granite-gneiss. In the Cretaceous the coastal zone was
+      cutting through the soft Karoo mudstones above them. One lumped unit
+      cannot be soft then and hard now.
+    - The scenario keeps a 1 km drop for now.
   - **R2. The interior's base level as it was measured.** The steady
     20 m/Myr of V5 becomes a history: 82 m/Myr from 78 to 64 Ma and
     10 m/Myr since. Before 78 Ma the boreholes do not say; 10 m/Myr there
@@ -974,18 +1021,21 @@ Agreed to come after the numbered slices.
     plateau: its slope and relief (0.16, 0.87 km), what was removed far
     inland since 78 Ma (1.7 ± 0.5 km) and summit lowering (about
     6 m/Myr).
-  - **R3. The coast, if R1 leaves it short.** At least 4.5 km came off
-    near the coast. If R1's geometry does not get there, look up what held
-    the coastal zone up while it was stripped, and add only what has
-    published support. The candidates: rift-flank uplift (a necking depth
-    within the published 10 to 25 km), magma added beneath the crust at
-    breakup (underplating, not modelled; this margin is magma-rich), and
-    the plate's rebound as the coast was stripped.
-  - **R4. The Little Berg's benches, if R1 leaves the land in front
-    low.** The Stormberg sandstones hold the Little Berg up: the Clarens
-    at the top, the Molteno at the base. The scenarios have the Clarens
-    (the massive sandstone) but not the Molteno. Add it at its published
-    thickness and resistance.
+  - **R3, revised after R1: the rock column as it is in KwaZulu-Natal.**
+    Replaces the old R3 and R4. Split the lumped lower Karoo into the real
+    units, with published thicknesses (to be looked up):
+    - the Molteno sandstone, the base of the Little Berg (the old R4);
+    - the Beaufort and Ecca mudstones, soft;
+    - the Dwyka tillite;
+    - the Natal Group sandstone and the granite-gneiss basement, hard.
+
+    Their resistances follow their rock types, scaled to V5's fit where
+    the two overlap. Expected: fast early wearing near the coast through
+    the soft rocks, slowing as the hard ones are reached; the wall held
+    near the divide; the land in front on the sandstone benches. Then
+    R1's layout again, at a gentle drop, which sets the divide without
+    lowering the coast. If the coast still falls short of 4.5 km, the old
+    R3's question comes back: what held the coastal zone up.
   - *Review.*
     - Every change is a published history or geometry; none is fitted by
       sweeping. A mismatch that is left over is recorded, not tuned away.
@@ -1099,6 +1149,26 @@ Agreed to come after the numbered slices.
 - Speed, after the speed pass: a multigrid preconditioner for the sea
   floor, leaner sea-floor data (each link stored once), and faster flow
   routing. See the speed pass for what each might give.
+- Computing on the GPU (asked about after the speed pass; not planned
+  yet). The laptop has an NVIDIA RTX 3060 Laptop GPU beside its integrated
+  Radeon, with up to 336 GB/s of memory bandwidth, six to seven times its
+  main memory's.
+  - *Where it would help:* the sea floor's solve, which memory holds back
+    (200 ms of the margin's 369 at 512 x 512), perhaps several times over.
+    Flexure and the rain, solved by FFT, would gain less. The margin at
+    512 might come down to about 200 ms a step.
+  - *Where it would not:* the rivers' sweeps and flow routing, which go
+    cell after cell in drainage order, and the rock lookups, which follow
+    each column's own list of beds.
+  - *What it needs:*
+    - double precision, since the solve works to a part in 10^10.
+      WGSL, the shader language of the viewer's `wgpu`, has 64-bit floats
+      only as a native extension, and consumer NVIDIA cards run them at
+      1/64 speed, enough for a solve that memory holds back;
+    - a preconditioner that runs in parallel, since incomplete Cholesky
+      sweeps cell after cell (multigrid or a polynomial one);
+    - sums in a fixed order, so runs stay reproducible;
+    - the CPU solve kept for machines without a suitable GPU.
 - Painting uplift and rock with the mouse.
 - Recording time-lapses; saving and loading runs.
 
