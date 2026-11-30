@@ -905,23 +905,96 @@ Agreed to come after the numbered slices.
     one end), which might cut what each iteration reads by about a third;
     and a faster flow routing.
 
-- **Drakensberg refinement pass** (agreed for after the speed pass, which
-  makes the 512 x 512 margin runs it needs cheaper). What validation (V5)
-  left off, all of it history the scenarios lack rather than settings left
-  to tune:
-  - *The plateau too smooth on a wide map.* On a 205 km map the plateau
-    runs 94 km behind the crest, and the interior's falling base level has
-    not worked that far into the basalt since the Cretaceous (median slope
-    0.05 against the real 0.16). An interior base level that falls fastest
-    in the Late Cretaceous (1.7 ± 0.5 km since 78 Ma west of Lesotho; Brown
-    et al. 2002) rather than steadily may be the fix; checked with the
-    held-out swath, as before.
-  - *The early exhumation of the coast.* At least 4.5 km has been removed
-    near the coast since breakup, where the margin scenario removes under
-    2 km: it needs a high coastal flank early on.
-  - *The land below the escarpment too low.* The Little Berg and foothills
-    stand 1.7 to 1.8 km, 15 to 35 km in front of the crest; the model's
-    land there is 0.6 to 0.9 km.
+- **Drakensberg refinement pass** (planned; for review). What validation
+  (V5) left off: the plateau too smooth on a wide map, the coast's early
+  exhumation missing, and the land below the escarpment too low.
+
+  What it draws on:
+  - Brown, Summerfield & Gleadow (2002), apatite fission tracks (from the
+    abstract):
+    - near the coast, at least 4.5 km removed since the margin formed about
+      130 Ma, in an Early Cretaceous burst that coincided with breakup;
+    - 30 km seaward of the escarpment (the Swartberg borehole),
+      3.1 ± 1.2 km since about 91 Ma, 2.1 ± 0.9 km of it at 95 ± 43 m/Myr
+      from about 91 to 69 Ma;
+    - west of the Lesotho Highlands (the Ladybrand borehole),
+      1.7 ± 0.5 km since about 78 Ma, at 82 ± 43 m/Myr from about 78 to
+      64 Ma;
+    - about 10 m/Myr through much of the Tertiary;
+    - the escarpment formed by rivers cutting rapidly seaward of a
+      drainage divide that already stood just east of where the escarpment
+      is now, and has retreated only 100 to 200 m/Myr since: it did not
+      start at the coast and wear back from it.
+  - Off KwaZulu-Natal the sea floor began spreading about 125 Ma (the
+    continent-ocean boundary in the Natal Valley lies between magnetic
+    anomalies M10 and M11; Goodlad et al. 1982), and the margin is rich in
+    magma, with thick seaward-dipping basalts (Roche et al. 2022). The
+    margin scenario rifts from 180 to 158 Ma, merging the Karoo eruptions
+    (183 Ma) with a breakup that came some 50 Myr later.
+  - The elevation data (V2): the coast stands 195 km in front of the crest
+    on the south swath and 263 km on the north. The margin scenario's
+    stands 36 km in front on its 205 km map (512 x 512, rerun after the
+    speed pass: crest 3.20 km, land in front 0.62 km).
+  - The Clarens sandstone, beneath the basalt, stands at about 1.5 to
+    2.1 km where the Little Berg is, and the Little Berg's undulating top
+    at about 2 km.
+
+  What it suggests: the land in front is low because the scenario's coast
+  is far too close. The stretched crust sinks and lets the sea in almost to
+  the foot of the escarpment, so the land 15 to 35 km in front is in
+  effect its coastal plain. The coast removes too little because it sits
+  on that sinking crust, stretched at the wrong time. All three misses are
+  history and geometry, not settings, so nothing is fitted by sweeping.
+
+  The plan:
+  - **R1. A margin laid out like the real one.** A Drakensberg margin
+    scenario, laid out in kilometres from its edges rather than as
+    fractions of the map:
+    - about 100 km of plateau behind the divide, as on the swaths (the
+      crest is 96 and 121 km from their west edges);
+    - about 200 km of land between the divide and the coast, the Karoo
+      rocks bending gently down toward the coast as they do in
+      KwaZulu-Natal (to be looked up and cited);
+    - the rift and its faults at the coast, stretching from the Early
+      Cretaceous to spreading at about 125 Ma, after the eruptions at
+      183 Ma (the rifting's start to be looked up);
+    - a strip about 360 km long and 51 km across (900 x 128 cells of
+      400 m), like a swath, so about ten minutes a run. `compare` takes
+      a width and a height.
+
+    The general margin scenario stays as it is, for the viewer, whose
+    maps are square (map sizes are the feature pass). Expected, and to be
+    checked: higher land in front, more rock removed near the coast, and
+    the burst near the coast coming at breakup.
+  - **R2. The interior's base level as it was measured.** The steady
+    20 m/Myr of V5 becomes a history: 82 m/Myr from 78 to 64 Ma and
+    10 m/Myr since. Before 78 Ma the boreholes do not say; 10 m/Myr there
+    too, stated as a guess. The interior's lowering becomes a short list
+    of dated rates, which the viewer shows as the rate now. Checked on the
+    plateau: its slope and relief (0.16, 0.87 km), what was removed far
+    inland since 78 Ma (1.7 ± 0.5 km) and summit lowering (about
+    6 m/Myr).
+  - **R3. The coast, if R1 leaves it short.** At least 4.5 km came off
+    near the coast. If R1's geometry does not get there, look up what held
+    the coastal zone up while it was stripped, and add only what has
+    published support. The candidates: rift-flank uplift (a necking depth
+    within the published 10 to 25 km), magma added beneath the crust at
+    breakup (underplating, not modelled; this margin is magma-rich), and
+    the plate's rebound as the coast was stripped.
+  - **R4. The Little Berg's benches, if R1 leaves the land in front
+    low.** The Stormberg sandstones hold the Little Berg up: the Clarens
+    at the top, the Molteno at the base. The scenarios have the Clarens
+    (the massive sandstone) but not the Molteno. Add it at its published
+    thickness and resistance.
+  - *Review.*
+    - Every change is a published history or geometry; none is fitted by
+      sweeping. A mismatch that is left over is recorded, not tuned away.
+    - Fit to the south swath, and hold out the north swath, as in V5.
+    - The escarpment scenario shares the Karoo rocks and the interior's
+      lowering. Rerun it after R2, so it stays close to its V5 fit, or say
+      why it moved.
+    - The old 205 km margin's numbers are kept beside the new ones.
+
 - **Scenarios pass.** More starting points, each with its settings taken
   from published values (uplift rates, rock types, climate) and cited in
   the scenario. Candidates, some needing accuracy-pass work first:
