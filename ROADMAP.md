@@ -565,6 +565,19 @@ against known solutions.
   rivers' sweeps and flow routing cannot be shared: with shared flow the
   drainage is one network.
 
+- **Drakensberg refinement pass R1 to R3: as far as the model's own
+  processes go.** A Drakensberg margin scenario lays the margin out like
+  the real one, as a 400 km strip (R1). The interior's base level falls as
+  a borehole west of Lesotho measured it, fast from 78 to 64 Ma and slowly
+  since (R2). The rocks beneath the escarpment are KwaZulu-Natal's units
+  rather than one fitted stand-in (R3). On the 102 km map the plateau's
+  relief now matches the real one and its summits lower close to the
+  measured rate. The escarpment retreats about 150 m/Myr, within the
+  fission-track range. What is not matched needs events the model does not
+  have, and is recorded under Known limitations: at least 4.5 km stripped
+  from the coast, a wall at a divide 200 km inland, and the interior's fall
+  carried across a wide plateau by a river as large as the Senqu.
+
 ## Slices
 
 All numbered slices are done; what remains is in the later passes below.
@@ -905,8 +918,7 @@ Agreed to come after the numbered slices.
     one end), which might cut what each iteration reads by about a third;
     and a faster flow routing.
 
-- **Drakensberg refinement pass** (in progress: R1 and R2 done, R3
-  next). What validation
+- **Drakensberg refinement pass** (done: R1 to R3). What validation
   (V5) left off: the plateau too smooth on a wide map, the coast's early
   exhumation missing, and the land below the escarpment too low.
 
@@ -1056,21 +1068,52 @@ Agreed to come after the numbered slices.
       for the last 10^4 to 10^6 years. The figure over the last 10 Myr
       alone (80 m/Myr in V5, 160 now) rests on two to four cells of
       movement, so it is noisy.
-  - **R3, revised after R1: the rock column as it is in KwaZulu-Natal.**
-    Replaces the old R3 and R4. Split the lumped lower Karoo into the real
-    units, with published thicknesses (to be looked up):
-    - the Molteno sandstone, the base of the Little Berg (the old R4);
-    - the Beaufort and Ecca mudstones, soft;
-    - the Dwyka tillite;
-    - the Natal Group sandstone and the granite-gneiss basement, hard.
+  - **R3. The rock column as it is in KwaZulu-Natal** (done; replaces the
+    old R3 and R4).
+    - The rocks beneath the red mudstone, one unit fitted in V5, are now
+      KwaZulu-Natal's own, top down (`KWAZULU_NATAL`), in the escarpment,
+      margin, lava plateau and Drakensberg margin:
 
-    Their resistances follow their rock types, scaled to V5's fit where
-    the two overlap. Expected: fast early wearing near the coast through
-    the soft rocks, slowing as the hard ones are reached; the wall held
-    near the divide; the land in front on the sandstone benches. Then
-    R1's layout again, at a gentle drop, which sets the divide without
-    lowering the coast. If the coast still falls short of 4.5 km, the old
-    R3's question comes back: what held the coastal zone up.
+      | Unit | Thickness | Erodibility | Thickness from |
+      |---|---|---|---|
+      | Molteno sandstone | 100 m | 0.05e-3, as the massive sandstone | 460 to 625 m at most, in the south, thinning north (Catuneanu et al. 2005); an estimate |
+      | Beaufort mudstone | 600 m | 0.09e-3, as the red mudstone | no figure for KwaZulu-Natal found; an estimate |
+      | Ecca shale | 700 m | 0.09e-3 | Pietermaritzburg 150 to 200 m on average, up to about 400; Vryheid about 250; Volksrust not found |
+      | Dwyka tillite | 150 m | 0.04e-3, as dolerite | about 800 m at most, in the south, thinning north; an estimate |
+      | Natal Group sandstone | 500 m | 0.03e-3 | at least 1.3 to 2.6 km originally, less now; an estimate |
+      | Granite-gneiss | below | 0.025e-3 | |
+
+      The sandstones, tillite and gneiss creep as the strong rocks do. The
+      quartzitic sandstone and the gneiss are more resistant than anything
+      above them, plausible relative values rather than measurements.
+    - At 0 Ma, against R2:
+
+      | | Escarpment, 256 (R2, R3) | Margin, 512 (R2, R3) | Drakensberg |
+      |---|---|---|---|
+      | crest | 2.86, 2.91 km | 3.20, 3.20 km | 3.08 km |
+      | land 15 to 35 km in front | 0.87, 0.73 km | 0.60, 0.56 km | 1.83 km |
+      | face over 10 km | 0.127, 0.148 | 0.159, 0.172 | 0.10 |
+      | retreat since 130 Ma | 16.8, 17.6 km | 17.6, 20.0 km | under 25 km |
+      | lowland: median slope | 0.061, 0.055 | 0.084, 0.081 | 0.077 |
+      | lowland: median relief | 0.68, 0.60 km | 0.99, 0.91 km | 0.56 km |
+      | lowland erosion now | 7.8, 8.2 m/Myr | 8.7, 7.4 m/Myr | about 10 m/Myr |
+      | plateau: median slope, relief | 0.099, 0.103; 0.88, 0.93 km | 0.057, 0.059; 0.59, 0.61 km | 0.165; 0.88 km |
+      | summit lowering | 5.2, 5.5 m/Myr | 1.9, 2.0 m/Myr | about 6 m/Myr |
+      | removed near the coast since 130 Ma | 0.84, 0.88 km | 1.74, 1.76 km | at least 4.5 km |
+
+    - The real column changes little of what is measured. The lowland's
+      relief comes closer, retreat stays within bounds (the escarpment
+      still about 150 m/Myr over the last 60 Myr), the face is a little
+      steeper and the land in front a little lower. It is kept because the
+      rocks are now the real units in their real order, instead of a
+      stand-in fitted to the present.
+    - The soft rocks do not bring back the coast's 4.5 km. The coastal land
+      starts near sea level in every scenario, so there is little to strip:
+      that needs a coast that stood high, the history the model lacks.
+    - The Drakensberg margin with R3, at 0.5 and 1 km of bending: the wall
+      still forms beside the coast (crest 2.12 km, face 0.147, coast 22 km
+      in front) or not at all (crest 1.19 km, face 0.063), as in R1. It
+      keeps 1 km.
   - *Review.*
     - Every change is a published history or geometry; none is fitted by
       sweeping. A mismatch that is left over is recorded, not tuned away.
@@ -1222,10 +1265,13 @@ Agreed to come after the numbered slices.
     lies far beyond any map the model runs, so the plateau's rivers are
     small and the fall stays near the inland edge.
 - Rock resistances in the scenarios are plausible relative values, not
-  measurements. The Karoo rocks beneath the escarpment's cap, hillslope
-  creep and the interior's lowering were fitted to the Drakensberg (V5):
-  they are effective values for this model at 400 m cells, and the soft
-  rocks' creep is fifty times what is measured on single slopes. The
+  measurements. The red mudstone beneath the escarpment's cap and
+  hillslope creep were fitted to the Drakensberg (V5): they are effective
+  values for this model at 400 m cells, and the soft rocks' creep is fifty
+  times what is measured on single slopes. The rocks beneath are
+  KwaZulu-Natal's units (refinement pass R3), but several of their
+  thicknesses are estimates and the hardest rocks' resistances guesses.
+  The interior's lowering is the history measured in a borehole (R2). The
   mountain belt's and glaciated range's rocks are still guesses (V6).
 - Hillslopes (A1): a landslide happens within a step and drops its debris
   into the river system at the failed cell; there is no runout, deposit or

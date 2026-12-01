@@ -126,7 +126,7 @@ fn main() {
     for material in &mut model.strat.materials {
         match material.name.as_str() {
             "Flood basalt" | "Massive sandstone" => material.erodibility *= cap,
-            "Red mudstone" | "Mudstone and sandstone" => material.erodibility *= lowland,
+            "Red mudstone" | "Beaufort mudstone" | "Ecca shale" => material.erodibility *= lowland,
             _ => {}
         }
     }

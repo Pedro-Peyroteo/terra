@@ -194,17 +194,19 @@ fn diffusion_matches_analytic_decay_and_conserves_mass() {
 #[test]
 fn erosion_exhumes_deeper_layers() {
     let mut model = Scenario::Escarpment.build(96, 64, 1);
-    let deepest = model.strat.layers.last().unwrap().material;
+    // The rocks beneath the red mudstone, the third layer down.
+    let deep: Vec<u8> = model.strat.layers[3..].iter().map(|l| l.material).collect();
     let plateau = model.grid.idx(20, 32);
     assert_eq!(model.material[plateau], 0, "the plateau starts capped by the top layer");
-    let exposed_before = model.material.iter().filter(|&&l| l == deepest).count();
+    let exposed = |model: &Model| model.material.iter().filter(|l| deep.contains(l)).count();
+    let exposed_before = exposed(&model);
     // Rivers five times as vigorous, so that 10 Myr cut through the column.
     model.params.k_scale *= 5.0;
     for _ in 0..200 {
         model.step();
     }
-    let exposed_after = model.material.iter().filter(|&&l| l == deepest).count();
-    assert!(exposed_after > exposed_before);
+    let exposed_after = exposed(&model);
+    assert!(exposed_after > exposed_before, "{exposed_before} cells of the deep rocks before, {exposed_after} after");
     assert!(model.z.iter().all(|z| z.is_finite()));
 }
 

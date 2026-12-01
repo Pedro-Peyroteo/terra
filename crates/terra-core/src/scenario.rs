@@ -136,25 +136,26 @@ const MARINE_DIFFUSIVITY: f64 = 300.0;
 /// A plausible choice, for the validation pass to calibrate.
 const WAVE_DEPTH: f64 = 100.0;
 
-/// The Karoo rocks beneath the escarpment's cap, and hillslope creep on the
+/// The red mudstone beneath the escarpment's cap, and hillslope creep on the
 /// Karoo scenarios' 400 m cells, fitted to the Drakensberg (validation pass
 /// V5). Against the real escarpment and published rates, the earlier
-/// guesses (0.3e-3 and 0.175e-3, creep 0.01 m²/yr) made a wall that
+/// guesses (red mudstone 0.3e-3, creep 0.01 m²/yr) made a wall that
 /// retreated 400 to 560 m/Myr where the Drakensberg retreats 50 to 95
 /// (Fleming et al. 1999), and a lowland three to five times steeper than
-/// the real one. The retreat follows these rocks, which the escarpment
-/// undercuts, not the cap. They stand for the whole sequence down to the
-/// basement, which in KwaZulu-Natal includes the hard Natal Group sandstone
-/// and granite-gneiss, so they come out more resistant than the basalt.
+/// the real one. The retreat follows the rocks beneath the cap, which the
+/// escarpment undercuts, not the cap. (V5 also fitted the rocks below the
+/// red mudstone as one unit, at 0.0525e-3; refinement pass R3 replaced it
+/// with the units themselves, `KWAZULU_NATAL`, the mudstones and shales
+/// among them at this value.)
 /// The creep is an effective value for hillslopes a cell can hold whole,
 /// fifty times the soil creep measured on single slopes (10^-3 to
 /// 10^-2 m²/yr): at 0.01 the ridges between valleys could only come down
 /// by landsliding, and stood near the threshold angle.
 const RED_MUDSTONE: f64 = 0.09e-3;
-const LOWER_KAROO: f64 = 0.0525e-3;
 const KAROO_CREEP: f64 = 0.5;
-/// Strong cap rocks (the flood basalt, the massive sandstone, dolerite)
-/// creep at this share of that: their slopes stand steep, and with them
+/// Strong rocks (the flood basalt, the massive sandstone, dolerite, and the
+/// strong units beneath: see `strong_caps`) creep at this share of that:
+/// their slopes stand steep, and with them
 /// creeping as fast as the mudstones the plateau and the escarpment's face
 /// were smoothed far beyond the real ones (V5).
 const CAP_CREEP: f64 = 0.02;
@@ -184,13 +185,78 @@ fn karoo_interior(params: &mut Params, start: f64) {
     params.inland_burst_end = (start - INTERIOR_BURST_TO) * 1.0e6;
 }
 
-/// Make the strong cap rocks of a Karoo succession creep slowly.
+/// Make the strong rocks of a Karoo succession creep slowly: the cap
+/// rocks, and the sandstones, tillite and basement beneath.
 fn strong_caps(strat: &mut Stratigraphy) {
     for material in &mut strat.materials {
-        if matches!(material.name.as_str(), "Flood basalt" | "Massive sandstone" | "Dolerite") {
+        let strong = matches!(material.name.as_str(), "Flood basalt" | "Massive sandstone" | "Dolerite")
+            || KWAZULU_NATAL.iter().any(|unit| unit.name == material.name && unit.strong);
+        if strong {
             material.creep = CAP_CREEP;
         }
     }
+}
+
+/// One unit of the rock column beneath the Elliot red beds.
+struct Unit {
+    name: &'static str,
+    /// Thickness, m (the last unit goes down without end).
+    thickness: f64,
+    erodibility: f64,
+    color: [f32; 3],
+    density: f64,
+    /// Whether it creeps as the strong rocks do.
+    strong: bool,
+}
+
+/// The rocks beneath the Drakensberg's red beds as they are in KwaZulu-Natal,
+/// top down (Drakensberg refinement pass, R3). Before R3 they were one unit,
+/// fitted in V5 to today's slow erosion seaward of the escarpment, which is in
+/// the hard rocks at the bottom of the column: in the Cretaceous the coast was
+/// cutting through the soft mudstones and shales above them.
+///
+/// Thicknesses, from what is published, northward-thinning units at the
+/// thin end of their range:
+/// * Molteno Formation, sandstone: at most 460 to 625 m in the south, thinning
+///   north (Catuneanu et al. 2005); 100 m here, an estimate.
+/// * Beaufort Group, mudstone with sandstone: thickest far to the south; no
+///   figure for KwaZulu-Natal found; 600 m, an estimate.
+/// * Ecca Group, shale with sandstone: the Pietermaritzburg Formation 150 to
+///   200 m on average and up to about 400 m, the Vryheid about 250 m, and
+///   the Volksrust a shale unit without a published figure found: 700 m.
+/// * Dwyka Group, tillite: about 800 m at most, in the south, thinning north;
+///   150 m, an estimate.
+/// * Natal Group, quartzitic sandstone: at least 1.3 to 2.6 km originally,
+///   less now; 500 m, an estimate.
+/// * Granite-gneiss basement beneath.
+///
+/// Erodibilities by rock type. The mudstones and shales take the red
+/// mudstone's value fitted in V5; the Molteno sandstone the massive
+/// sandstone's; the tillite the dolerite's; the quartzitic sandstone and the
+/// gneiss, more resistant than any rock above them, are plausible relative
+/// values, not measurements.
+const KWAZULU_NATAL: [Unit; 6] = [
+    Unit { name: "Molteno sandstone", thickness: 100.0, erodibility: 0.05e-3, color: color::MOLTENO, density: density::SANDSTONE, strong: true },
+    Unit { name: "Beaufort mudstone", thickness: 600.0, erodibility: RED_MUDSTONE, color: color::MUDSTONE, density: density::MUDSTONE, strong: false },
+    Unit { name: "Ecca shale", thickness: 700.0, erodibility: RED_MUDSTONE, color: color::ECCA, density: density::MUDSTONE, strong: false },
+    Unit { name: "Dwyka tillite", thickness: 150.0, erodibility: 0.04e-3, color: color::DWYKA, density: density::TILLITE, strong: true },
+    Unit { name: "Natal Group sandstone", thickness: 500.0, erodibility: 0.03e-3, color: color::NATAL, density: density::QUARTZITE, strong: true },
+    Unit { name: "Granite-gneiss", thickness: f64::INFINITY, erodibility: 0.025e-3, color: color::GNEISS, density: density::CRYSTALLINE, strong: false },
+];
+
+/// The KwaZulu-Natal units as layers beneath rock-frame elevation `top`,
+/// each with its material: `(material, base)`.
+fn kwazulu_natal_below(top: f64) -> Vec<(Material, f64)> {
+    let mut base = top;
+    KWAZULU_NATAL
+        .iter()
+        .map(|unit| {
+            base -= unit.thickness;
+            let material = Material::new(unit.name, unit.erodibility, unit.color).with_density(unit.density);
+            // The basement goes down without end: its base is minus infinity.
+            (material, base)
+        })
+        .collect()
 }
 
 /// Depth about which a rifting lithosphere necks, m (accuracy pass A6).
@@ -202,6 +268,7 @@ mod density {
     pub const SANDSTONE: f64 = 2350.0;
     pub const MUDSTONE: f64 = 2400.0;
     pub const QUARTZITE: f64 = 2600.0;
+    pub const TILLITE: f64 = 2600.0;
     pub const CRYSTALLINE: f64 = 2700.0;
     pub const BASALT: f64 = 2900.0;
     pub const DOLERITE: f64 = 2950.0;
@@ -222,6 +289,11 @@ mod color {
     pub const SOFT: [f32; 3] = [0.46, 0.36, 0.26];
     pub const CORE: [f32; 3] = [0.50, 0.42, 0.44];
     pub const DOLERITE: [f32; 3] = [0.10, 0.20, 0.16];
+    pub const MOLTENO: [f32; 3] = [0.52, 0.55, 0.56];
+    pub const ECCA: [f32; 3] = [0.30, 0.31, 0.30];
+    pub const DWYKA: [f32; 3] = [0.44, 0.45, 0.42];
+    pub const NATAL: [f32; 3] = [0.60, 0.38, 0.30];
+    pub const GNEISS: [f32; 3] = [0.62, 0.55, 0.55];
 }
 
 fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
@@ -271,22 +343,24 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
     }
 
     // Flat-lying Karoo-style succession, top down. The cap's erodibilities
-    // are plausible relative values; those beneath are fitted to the
-    // Drakensberg (validation pass V5; see `RED_MUDSTONE`).
-    let mut strat = Stratigraphy::stack(&[
-        ("Flood basalt", 1300.0, 0.075e-3, color::BASALT),
-        ("Massive sandstone", 1150.0, 0.05e-3, color::CAVE_SANDSTONE),
-        ("Red mudstone", 800.0, RED_MUDSTONE, color::RED_BEDS),
-        ("Mudstone and sandstone", 0.0, LOWER_KAROO, color::MUDSTONE),
-    ]);
-    for (name, density) in [
-        ("Flood basalt", density::BASALT),
-        ("Massive sandstone", density::SANDSTONE),
-        ("Red mudstone", density::MUDSTONE),
-        ("Mudstone and sandstone", density::MUDSTONE),
-    ] {
-        strat.set_density(name, density);
+    // are plausible relative values; the red mudstone is fitted to the
+    // Drakensberg (validation pass V5; see `RED_MUDSTONE`), and beneath it
+    // lie KwaZulu-Natal's units (`KWAZULU_NATAL`).
+    let mut materials = vec![
+        Material::new("Flood basalt", 0.075e-3, color::BASALT).with_density(density::BASALT),
+        Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE).with_density(density::SANDSTONE),
+        Material::new("Red mudstone", RED_MUDSTONE, color::RED_BEDS).with_density(density::MUDSTONE),
+    ];
+    let mut layers = vec![
+        Layer { material: 0, base: 1300.0 },
+        Layer { material: 1, base: 1150.0 },
+        Layer { material: 2, base: 800.0 },
+    ];
+    for (material, base) in kwazulu_natal_below(800.0) {
+        layers.push(Layer { material: materials.len() as u8, base });
+        materials.push(material);
     }
+    let mut strat = Stratigraphy::new(materials, layers);
     strong_caps(&mut strat);
 
     let params = Params {
@@ -361,19 +435,21 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
 
     // The plain's own rocks, top down, with a sill of dolerite intruded into
     // the mudstones. Erodibilities are plausible relative values.
-    let materials = vec![
+    let mut materials = vec![
         Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE).with_density(density::SANDSTONE),
         Material::new("Red mudstone", RED_MUDSTONE, color::RED_BEDS).with_density(density::MUDSTONE),
         Material::new("Dolerite", 0.04e-3, color::DOLERITE).with_density(density::DOLERITE),
-        Material::new("Mudstone and sandstone", LOWER_KAROO, color::MUDSTONE).with_density(density::MUDSTONE),
     ];
-    let layers = vec![
+    let mut layers = vec![
         Layer { material: 0, base: 600.0 },
         Layer { material: 1, base: 450.0 },
         Layer { material: 2, base: 400.0 },
         Layer { material: 1, base: 250.0 },
-        Layer { material: 3, base: 0.0 },
     ];
+    for (material, base) in kwazulu_natal_below(250.0) {
+        layers.push(Layer { material: materials.len() as u8, base });
+        materials.push(material);
+    }
     let mut strat = Stratigraphy::new(materials, layers);
     let lava = strat.add_material(
         Material::new("Flood basalt", 0.075e-3, color::BASALT).with_density(density::BASALT),
@@ -443,19 +519,21 @@ fn lava_plateau(nx: usize, ny: usize, seed: u64) -> Model {
 
 /// The Karoo-like succession of the lava plateau, with a dolerite sill.
 fn karoo_rocks() -> (Stratigraphy, u8, u8) {
-    let materials = vec![
+    let mut materials = vec![
         Material::new("Massive sandstone", 0.05e-3, color::CAVE_SANDSTONE).with_density(density::SANDSTONE),
         Material::new("Red mudstone", RED_MUDSTONE, color::RED_BEDS).with_density(density::MUDSTONE),
         Material::new("Dolerite", 0.04e-3, color::DOLERITE).with_density(density::DOLERITE),
-        Material::new("Mudstone and sandstone", LOWER_KAROO, color::MUDSTONE).with_density(density::MUDSTONE),
     ];
-    let layers = vec![
+    let mut layers = vec![
         Layer { material: 0, base: 600.0 },
         Layer { material: 1, base: 450.0 },
         Layer { material: 2, base: 400.0 },
         Layer { material: 1, base: 250.0 },
-        Layer { material: 3, base: 0.0 },
     ];
+    for (material, base) in kwazulu_natal_below(250.0) {
+        layers.push(Layer { material: materials.len() as u8, base });
+        materials.push(material);
+    }
     let mut strat = Stratigraphy::new(materials, layers);
     let lava = strat.add_material(
         Material::new("Flood basalt", 0.075e-3, color::BASALT).with_density(density::BASALT),
