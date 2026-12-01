@@ -406,6 +406,32 @@ fn inland_outlets_float_and_wear_down_while_the_sea_stays_put() {
     assert!((model.z[inland] - start).abs() > 1.0, "the outlet should have moved");
 }
 
+/// A burst of lowering of the interior comes on top of its steady rate, and
+/// a step that takes in only part of the burst gets only that part.
+#[test]
+fn the_interior_lowers_faster_in_a_burst() {
+    let mut model = Scenario::Escarpment.build(64, 64, 5);
+    model.params.isostasy = 0.0;
+    model.params.inland_lowering = 4.0e-6;
+    // 300 m between 1.03 and 3.51 Myr: neither end falls between steps.
+    model.params.inland_burst = 300.0;
+    model.params.inland_burst_start = 1.03e6;
+    model.params.inland_burst_end = 3.51e6;
+    let dt = model.params.dt;
+    assert_eq!(model.params.inland_rate(0.0, dt), 4.0e-6);
+    assert!((model.params.inland_rate(2.0e6, dt) - (4.0e-6 + 300.0 / 2.48e6)).abs() < 1.0e-15);
+    let first = 1.0e6;
+    assert!((model.params.inland_rate(first, dt) - (4.0e-6 + 300.0 / 2.48e6 * 0.02e6 / dt)).abs() < 1.0e-15);
+    let inland = model.grid.idx(0, 30);
+    let start = model.z[inland];
+    for _ in 0..100 {
+        model.step();
+    }
+    let lowered = start - model.z[inland];
+    let expected = 4.0e-6 * 100.0 * dt + 300.0;
+    assert!((lowered - expected).abs() < 1.0e-9, "lowered {lowered} m, expected {expected}");
+}
+
 /// A river that cuts through a thin soft bed part-way into a step spends the
 /// rest of the step on the hard rock beneath.
 #[test]

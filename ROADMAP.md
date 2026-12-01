@@ -905,8 +905,8 @@ Agreed to come after the numbered slices.
     one end), which might cut what each iteration reads by about a third;
     and a faster flow routing.
 
-- **Drakensberg refinement pass** (in progress: R1 done, the rest to
-  review again after it). What validation
+- **Drakensberg refinement pass** (in progress: R1 and R2 done, R3
+  next). What validation
   (V5) left off: the plateau too smooth on a wide map, the coast's early
   exhumation missing, and the land below the escarpment too low.
 
@@ -1013,14 +1013,49 @@ Agreed to come after the numbered slices.
       cutting through the soft Karoo mudstones above them. One lumped unit
       cannot be soft then and hard now.
     - The scenario keeps a 1 km drop for now.
-  - **R2. The interior's base level as it was measured.** The steady
-    20 m/Myr of V5 becomes a history: 82 m/Myr from 78 to 64 Ma and
-    10 m/Myr since. Before 78 Ma the boreholes do not say; 10 m/Myr there
-    too, stated as a guess. The interior's lowering becomes a short list
-    of dated rates, which the viewer shows as the rate now. Checked on the
-    plateau: its slope and relief (0.16, 0.87 km), what was removed far
-    inland since 78 Ma (1.7 ± 0.5 km) and summit lowering (about
-    6 m/Myr).
+  - *Trimmed after R1.* The Drakensberg came from events the model does
+    not have yet, so the pass aims for as realistic as can be made with what
+    it has, not a recreation. It keeps the changes that use the model's own
+    mechanisms with published values (R2, R3), and records what needs
+    something missing rather than forcing a fit: the coast's 4.5 km, and a
+    wall at a divide far inland (Known limitations).
+  - **R2. The interior's base level as it was measured** (done).
+    - The interior beyond the inland edge now lowers at a steady rate plus
+      a dated burst (`Params::inland_burst`, its start and end, like the
+      mantle's uplift; `Params::inland_rate` gives the rate for a step, and
+      the viewer shows it). A test checks a burst that starts and ends
+      part-way through steps.
+    - The Karoo scenarios (escarpment, margin, Drakensberg margin) take the
+      Ladybrand borehole's history: 82 m/Myr from 78 to 64 Ma, 10 m/Myr
+      since, 1.79 km in all since 78 Ma (1.7 ± 0.5 measured). Before 78 Ma
+      the borehole does not say; 10 m/Myr there is a guess. It replaces
+      V5's steady 20 m/Myr. The burst is van der Beek et al.'s (2002) fall
+      of the interior's base level 40 to 50 Myr after breakup.
+    - At 0 Ma:
+
+      | | Escarpment, 256 (V5, R2) | Margin, 512 (before, R2) | Drakensberg |
+      |---|---|---|---|
+      | plateau: median slope | 0.093, 0.099 | 0.054, 0.057 | 0.165 |
+      | plateau: median relief | 0.85, 0.88 km | 0.59, 0.59 km | 0.88 km |
+      | summit lowering | 4.7, 5.2 m/Myr | 1.4, 1.9 m/Myr | about 6 m/Myr |
+      | removed far inland since 78 Ma | (not kept), 0.91 km | 0.13, 0.14 km | 1.7 ± 0.5 km |
+      | retreat since 130 Ma | 16, 16.8 km | 18.0, 17.6 km | under 25 km |
+      | crest, plateau behind | 2.87, 2.86 km; 2.12, 2.16 km | 3.20, 3.20 km; 2.27, 2.25 km | 3.08, 2.43 km |
+
+    - Where the interior edge is near the plateau (the escarpment's
+      102 km map), the plateau's relief now matches, summits lower nearer
+      the measured rate, and about half the measured stripping reaches far
+      inland. Where it is 94 km away (the margin's 205 km map), nothing
+      changes: through the plateau's small rivers, a fall of base level
+      that far off does not reach the plateau in 78 Myr. In Lesotho it was
+      carried by the Senqu, the Orange River's headwaters, whose catchment
+      is far larger than the map (Known limitations).
+    - *Retreat.* The escarpment's crest moved 8.8 km in the last 60 Myr,
+      about 150 m/Myr, inside the 100 to 200 m/Myr that Brown et al. (2002)
+      give for its long-term retreat. Fleming et al.'s 50 to 95 m/Myr is
+      for the last 10^4 to 10^6 years. The figure over the last 10 Myr
+      alone (80 m/Myr in V5, 160 now) rests on two to four cells of
+      movement, so it is noisy.
   - **R3, revised after R1: the rock column as it is in KwaZulu-Natal.**
     Replaces the old R3 and R4. Split the lumped lower Karoo into the real
     units, with published thicknesses (to be looked up):
@@ -1174,6 +1209,18 @@ Agreed to come after the numbered slices.
 
 ## Known limitations
 
+- The Drakensberg (refinement pass). The model can make it only as far as
+  its own processes go. Missing, and so not matched:
+  - *At least 4.5 km off the coast, and a wall at a divide 200 km inland.*
+    Seven runs of the Drakensberg margin (R1) put the divide inland or the
+    wall in place, never both, and stripped the coast of 0.3 to 1.5 km.
+    Candidates for what is missing: the Early Cretaceous opening of the
+    Natal Valley, a transform-margin history; magma added beneath this
+    magma-rich margin (underplating); and the climate's changes since.
+  - *The interior's fall reaching across a wide plateau.* The Senqu, the
+    Orange River's headwaters, carried it across Lesotho; its catchment
+    lies far beyond any map the model runs, so the plateau's rivers are
+    small and the fall stays near the inland edge.
 - Rock resistances in the scenarios are plausible relative values, not
   measurements. The Karoo rocks beneath the escarpment's cap, hillslope
   creep and the interior's lowering were fitted to the Drakensberg (V5):

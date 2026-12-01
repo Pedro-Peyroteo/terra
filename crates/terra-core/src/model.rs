@@ -75,6 +75,13 @@ pub struct Params {
     /// Rate at which inland base-level cells are lowered, m/yr: the assumed
     /// erosion rate of the continental interior beyond the map edge.
     pub inland_lowering: f64,
+    /// A burst of lowering of the interior on top of that, m, spread evenly
+    /// over the years from `inland_burst_start` to `inland_burst_end`: the
+    /// interior's base level falling fast for a while, as when a river
+    /// system cuts back into it (see [`Params::inland_rate`]).
+    pub inland_burst: f64,
+    pub inland_burst_start: f64,
+    pub inland_burst_end: f64,
     /// Deposition coefficient `G` of the erosion-deposition river model
     /// (dimensionless). 0 means rivers never deposit (detachment-limited);
     /// around 1 is typical; larger values approach transport-limited rivers.
@@ -193,6 +200,9 @@ impl Default for Params {
             isostasy: 0.0,
             elastic_thickness: f64::INFINITY,
             inland_lowering: 0.0,
+            inland_burst: 0.0,
+            inland_burst_start: 0.0,
+            inland_burst_end: 0.0,
             deposition: 0.0,
             multiple_flow: false,
             flow_exponent: 1.0,
@@ -380,8 +390,9 @@ struct Uplift<'a> {
 }
 
 impl<'a> Uplift<'a> {
-    fn new(params: &Params, pattern: &'a [f64], tectonic: &'a [f64], rebound: &'a [f64]) -> Self {
-        Self { pattern, rate: params.uplift_rate, tectonic, rebound, lowering: params.inland_lowering }
+    /// `lowering` is the interior's rate for the step (`Params::inland_rate`).
+    fn new(params: &Params, lowering: f64, pattern: &'a [f64], tectonic: &'a [f64], rebound: &'a [f64]) -> Self {
+        Self { pattern, rate: params.uplift_rate, tectonic, rebound, lowering }
     }
 
     /// Total rock uplift rate at a cell, m/yr: tectonic (uplift and rifting)
@@ -469,6 +480,20 @@ struct Drop {
     /// `share / length^n`: this link's contribution to the erosion rate per
     /// unit of `(height difference)^n`.
     pull: f64,
+}
+
+impl Params {
+    /// Mean rate at which the interior beyond the inland edge is lowered
+    /// over the step `[from, from + dt]`, m/yr: the steady rate, and the
+    /// share of any burst that falls in the step.
+    pub fn inland_rate(&self, from: f64, dt: f64) -> f64 {
+        let (start, end) = (self.inland_burst_start, self.inland_burst_end);
+        if self.inland_burst == 0.0 || end <= start || dt <= 0.0 {
+            return self.inland_lowering;
+        }
+        let overlap = ((from + dt).min(end) - from.max(start)).max(0.0);
+        self.inland_lowering + self.inland_burst / (end - start) * overlap / dt
+    }
 }
 
 pub struct Model {
@@ -1007,7 +1032,8 @@ impl Model {
         // follow the sea or the land beyond the map, and rock rising through
         // them faster than that is removed.
         {
-            let uplift = Uplift::new(&self.params, &self.uplift_pattern, &self.tectonic, &self.rebound);
+            let lowering = self.params.inland_rate(self.time, dt);
+            let uplift = Uplift::new(&self.params, lowering, &self.uplift_pattern, &self.tectonic, &self.rebound);
             let (base_level, ocean) = (&self.base_level, &self.ocean);
             let deepest = self.sea_level - self.params.ocean_depth;
             self.rock_uplift
@@ -1084,7 +1110,8 @@ impl Model {
             let rock = Rock::new(self.grid, &self.strat, &self.cover, &self.z, &self.rock_uplift, &self.intrusion);
             let (z, z_start, scratch) = (&self.z, &self.z_start, &self.scratch);
             let (base_level, sea, sea_level, flow) = (&self.base_level, &self.sea, self.sea_level, &self.flow);
-            let uplift = Uplift::new(&self.params, &self.uplift_pattern, &self.tectonic, &self.rebound);
+            // (Only `at` is used here, which the interior's lowering leaves out.)
+            let uplift = Uplift::new(&self.params, 0.0, &self.uplift_pattern, &self.tectonic, &self.rebound);
             let (density_start, bedrock_start, beds_start) = (&self.density_start, &self.bedrock_start, &self.beds_start);
             let (water_start, ice, ice_start) = (&self.water_start, &self.ice, &self.ice_start);
             self.erosion_rate

@@ -158,12 +158,31 @@ const KAROO_CREEP: f64 = 0.5;
 /// creeping as fast as the mudstones the plateau and the escarpment's face
 /// were smoothed far beyond the real ones (V5).
 const CAP_CREEP: f64 = 0.02;
-/// How fast the continental interior beyond the inland edge wears down,
-/// m/yr: about 1.7 ± 0.5 km since 78 Ma west of the Lesotho Highlands,
-/// from apatite fission tracks (Brown et al. 2002). At the 3 m/Myr first
-/// guessed for an old interior, the plateau's rivers had almost nothing to
-/// cut down to, and the plateau stayed nearly smooth (V5).
-const KAROO_INTERIOR: f64 = 20.0e-6;
+/// How fast the continental interior beyond the inland edge wears down, as
+/// apatite fission tracks in the Ladybrand borehole, west of the Lesotho
+/// Highlands, record it: 1.7 ± 0.5 km since about 78 Ma, at 82 ± 43 m/Myr
+/// from about 78 to 64 Ma and about 10 m/Myr through much of the Tertiary
+/// (Brown et al. 2002). The burst matches van der Beek et al.'s (2002) fall
+/// of the interior's base level 40 to 50 Myr after breakup, perhaps the
+/// Orange River cutting back. Before 78 Ma the borehole does not say; the
+/// Tertiary rate there too is a guess. (V5 used a steady 20 m/Myr, the
+/// mean since 78 Ma; at the 3 m/Myr first guessed for an old interior, the
+/// plateau's rivers had almost nothing to cut down to.)
+const KAROO_INTERIOR: f64 = 10.0e-6;
+/// The burst, m on top of the steady rate (82 less 10 m/Myr over 14 Myr),
+/// and when it came, Ma.
+const INTERIOR_BURST: f64 = 72.0 * 14.0;
+const INTERIOR_BURST_FROM: f64 = 78.0;
+const INTERIOR_BURST_TO: f64 = 64.0;
+
+/// Give a Karoo scenario whose clock starts `start` Ma the interior's
+/// lowering, steady and in its Late Cretaceous burst.
+fn karoo_interior(params: &mut Params, start: f64) {
+    params.inland_lowering = KAROO_INTERIOR;
+    params.inland_burst = INTERIOR_BURST;
+    params.inland_burst_start = (start - INTERIOR_BURST_FROM) * 1.0e6;
+    params.inland_burst_end = (start - INTERIOR_BURST_TO) * 1.0e6;
+}
 
 /// Make the strong cap rocks of a Karoo succession creep slowly.
 fn strong_caps(strat: &mut Stratigraphy) {
@@ -310,6 +329,8 @@ fn escarpment(nx: usize, ny: usize, seed: u64) -> Model {
         wave_depth: WAVE_DEPTH,
         ..Params::default()
     };
+    let mut params = params;
+    karoo_interior(&mut params, 150.0);
     let mut model = Model::new(grid, z, base, vec![1.0; n], strat, params);
     // An old land surface has integrated drainage: start without lakes.
     model.fill_depressions();
@@ -592,6 +613,8 @@ fn karoo_plain(grid: Grid, seed: u64) -> Model {
         dynamic_end: 113.0e6,
         ..Params::default()
     };
+    let mut params = params;
+    karoo_interior(&mut params, 183.0);
     let mut model = Model::new(grid, z, base, vec![0.0; n], strat, params);
     model.fill_depressions();
     model
