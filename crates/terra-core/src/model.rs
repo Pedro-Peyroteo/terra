@@ -60,6 +60,9 @@ pub struct Params {
     pub diffusivity: f64,
     /// Rock uplift rate in m/yr where the uplift pattern equals 1.
     pub uplift_rate: f64,
+    /// When that uplift stops, years of model time (infinite for never):
+    /// an orogeny ending (see [`Params::uplift_over`]).
+    pub uplift_end: f64,
     /// Effective runoff multiplier on drainage area (1 = reference climate).
     pub runoff: f64,
     /// Isostatic compensation, 0 to 1: the fraction of a broad load that the
@@ -196,6 +199,7 @@ impl Default for Params {
             k_scale: 1.0,
             diffusivity: 0.01,
             uplift_rate: 0.0,
+            uplift_end: f64::INFINITY,
             runoff: 1.0,
             isostasy: 0.0,
             elastic_thickness: f64::INFINITY,
@@ -390,9 +394,11 @@ struct Uplift<'a> {
 }
 
 impl<'a> Uplift<'a> {
-    /// `lowering` is the interior's rate for the step (`Params::inland_rate`).
-    fn new(params: &Params, lowering: f64, pattern: &'a [f64], tectonic: &'a [f64], rebound: &'a [f64]) -> Self {
-        Self { pattern, rate: params.uplift_rate, tectonic, rebound, lowering }
+    /// `rate` is the patterned uplift's rate for the step
+    /// (`Params::uplift_over`), `lowering` the interior's
+    /// (`Params::inland_rate`).
+    fn new(rate: f64, lowering: f64, pattern: &'a [f64], tectonic: &'a [f64], rebound: &'a [f64]) -> Self {
+        Self { pattern, rate, tectonic, rebound, lowering }
     }
 
     /// Total rock uplift rate at a cell, m/yr: tectonic (uplift and rifting)
@@ -483,6 +489,19 @@ struct Drop {
 }
 
 impl Params {
+    /// Mean rate of the patterned uplift over the step `[from, from + dt]`,
+    /// m/yr where the pattern equals 1: the full rate until `uplift_end`, the
+    /// share of the step before it in the step it falls in, nothing after.
+    pub fn uplift_over(&self, from: f64, dt: f64) -> f64 {
+        if from + dt <= self.uplift_end {
+            self.uplift_rate
+        } else if from >= self.uplift_end || dt <= 0.0 {
+            0.0
+        } else {
+            self.uplift_rate * (self.uplift_end - from) / dt
+        }
+    }
+
     /// Mean rate at which the interior beyond the inland edge is lowered
     /// over the step `[from, from + dt]`, m/yr: the steady rate, and the
     /// share of any burst that falls in the step.
@@ -1033,7 +1052,8 @@ impl Model {
         // them faster than that is removed.
         {
             let lowering = self.params.inland_rate(self.time, dt);
-            let uplift = Uplift::new(&self.params, lowering, &self.uplift_pattern, &self.tectonic, &self.rebound);
+            let rate = self.params.uplift_over(self.time, dt);
+            let uplift = Uplift::new(rate, lowering, &self.uplift_pattern, &self.tectonic, &self.rebound);
             let (base_level, ocean) = (&self.base_level, &self.ocean);
             let deepest = self.sea_level - self.params.ocean_depth;
             self.rock_uplift
@@ -1111,7 +1131,8 @@ impl Model {
             let (z, z_start, scratch) = (&self.z, &self.z_start, &self.scratch);
             let (base_level, sea, sea_level, flow) = (&self.base_level, &self.sea, self.sea_level, &self.flow);
             // (Only `at` is used here, which the interior's lowering leaves out.)
-            let uplift = Uplift::new(&self.params, 0.0, &self.uplift_pattern, &self.tectonic, &self.rebound);
+            let rate = self.params.uplift_over(self.time, dt);
+            let uplift = Uplift::new(rate, 0.0, &self.uplift_pattern, &self.tectonic, &self.rebound);
             let (density_start, bedrock_start, beds_start) = (&self.density_start, &self.bedrock_start, &self.beds_start);
             let (water_start, ice, ice_start) = (&self.water_start, &self.ice, &self.ice_start);
             self.erosion_rate

@@ -408,6 +408,34 @@ fn inland_outlets_float_and_wear_down_while_the_sea_stays_put() {
     assert!((model.z[inland] - start).abs() > 1.0, "the outlet should have moved");
 }
 
+/// Uplift that stops part-way through a step lifts the rock for the part of
+/// the step before, and not at all after.
+#[test]
+fn uplift_stops_when_it_is_set_to() {
+    let mut params = Params { uplift_rate: 1.0e-3, uplift_end: 1.03e6, ..Params::default() };
+    let dt = 5.0e4;
+    assert_eq!(params.uplift_over(0.0, dt), 1.0e-3);
+    assert!((params.uplift_over(1.0e6, dt) - 1.0e-3 * 0.03e6 / dt).abs() < 1.0e-15);
+    assert_eq!(params.uplift_over(1.05e6, dt), 0.0);
+    params.uplift_end = f64::INFINITY;
+    assert_eq!(params.uplift_over(5.0e8, dt), 1.0e-3);
+
+    // On a model: the rock rises 1030 m in all, then no more.
+    let mut model = Scenario::UpliftingBlock.build(32, 32, 3);
+    model.params.uplift_rate = 1.0e-3;
+    model.params.uplift_end = 1.03e6;
+    model.params.isostasy = 0.0;
+    let middle = model.grid.idx(16, 16);
+    let dt = model.params.dt;
+    let steps = (2.0e6 / dt).round() as usize;
+    for _ in 0..steps {
+        model.step();
+    }
+    let risen = model.rock_uplift[middle];
+    let expected = 1.0e-3 * 1.03e6 * model.uplift_pattern[middle];
+    assert!((risen - expected).abs() < 1.0e-6, "rose {risen} m, expected {expected}");
+}
+
 /// A burst of lowering of the interior comes on top of its steady rate, and
 /// a step that takes in only part of the burst gets only that part.
 #[test]

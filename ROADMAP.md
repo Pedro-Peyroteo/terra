@@ -1123,7 +1123,7 @@ Agreed to come after the numbered slices.
       why it moved.
     - The old 205 km margin's numbers are kept beside the new ones.
 
-- **Scenarios pass** (planned; for review). More starting points, each with
+- **Scenarios pass** (in progress: C1 done). More starting points, each with
   its settings taken from published values (uplift rates, rock types,
   climate) and cited in the scenario. Each is built with what the model
   has, plus at most one small feature it lacks, and checked against one or
@@ -1131,18 +1131,60 @@ Agreed to come after the numbered slices.
   have goes to Known limitations, not into a forced fit.
 
   The candidates, in a suggested order:
-  - **C1. An old range wearing down (the Great Smoky Mountains).** A belt
-    raised fast, then left for about 250 Myr after its uplift stops, held
-    up only by isostatic rebound.
-    - *Published:* cosmogenic nuclides give spatially uniform erosion of
-      25 to 30 m/Myr today, about 30 m/Myr through the Mesozoic and
-      Cenozoic, and at least 100 m/Myr while the range was being built in
-      the Paleozoic; the range survived because erosion slowed once the
-      uplift ended (Matmon et al. 2003). Crystalline rock, so no folds are
-      needed.
-    - *Needs:* uplift that stops at a set time (today it runs for ever).
-    - *Checked:* erosion now 25 to 30 m/Myr, even across the range; relief
-      still standing.
+  - **C1. An old range wearing down (the Great Smoky Mountains)** (done).
+    - *What was built.*
+      - Uplift that stops at a set time (`Params::uplift_end`, with
+        `Params::uplift_over` for a step's rate, a test, and a checkbox in
+        the viewer).
+      - The old-range scenario (`Scenario::OldRange`, in the viewer as
+        "old"): a belt of crystalline rock raised from 330 to 260 Ma (the
+        Alleghanian orogeny; zircon fission-track ages of 280 to 305 Ma in
+        the Blue Ridge), then left to wear down to the present.
+        - The plate is 50 km thick (40 to 70 km under the southern
+          Appalachians, Stewart & Watts 1997; 51 km on average, Armstrong &
+          Watts 2001).
+        - Rain is 1.5 m/yr (1.4 in the Smokies' valleys to 2.1 on Clingmans
+          Dome).
+        - The map's edges are the sea.
+      - A `check` command in `terra-validate` that runs the scenario and
+        follows its erosion and relief, with erosion averaged over 10 km
+        blocks as the cosmogenic samples average it over basins.
+    - *Two settings calibrated, not one as planned.* Nothing published ties
+      the model's erodibility to these rocks, and how much rock the orogeny
+      raised turned out to set how fast the range still wears today. The
+      erodibility (0.3e-3) and the uplift (0.18 mm/yr on the axis) were
+      fitted, in eleven runs, to the Smokies as they are now:
+
+      | | Model | Great Smoky Mountains |
+      |---|---|---|
+      | erosion now | 27.1 m/Myr | 25 to 30 m/Myr (Matmon et al. 2003) |
+      | the same across the range? | 25.0 to 29.8 m/Myr over 10 km blocks | yes, "spatially homogeneous" |
+      | highest point | 2.11 km | 2.03 km (Clingmans Dome) |
+      | relief | 1.62 km | about 1.6 km |
+      | erosion while the range was built | 100 m/Myr on average, 167 at most | 100 m/Myr or more |
+      | erosion in the Jurassic and Cretaceous | 57 m/Myr | about 20 m/Myr (apatite fission tracks) |
+      | erosion through the Mesozoic and Cenozoic | 64 m/Myr | about 30 m/Myr (Matmon et al. 2003) |
+      | highest point at 260 Ma | 10.2 km | not known; the Himalaya stand 8.8 km |
+
+    - *What it shows.*
+      - The range survives: 260 Myr after its uplift stopped it still stands
+        2 km high, wearing down evenly, held up as the plate rebounds.
+      - But it decays too steeply. The real record is nearly flat, 20 to
+        30 m/Myr for 200 Myr; the model's single orogeny wears down at
+        110 m/Myr at 230 Ma, 75 at 180 Ma and 56 at 130 Ma.
+      - Fitted only to the Mesozoic rate instead (0.15 mm/yr of uplift),
+        it wears down at 18 m/Myr today, not 25 to 30.
+      - One orogeny decaying cannot give both. Something kept the real range
+        wearing at a steady rate: Gallen et al. (2013) found the southern
+        Appalachians' relief rejuvenated in the Miocene. Erosion thresholds
+        with stochastic floods (in the model, off: slice 6b), which Baldwin
+        et al. (2003) proposed for why old ranges last, would also flatten
+        the decay, at the cost of a third setting with no published value in
+        the model's units (Known limitations).
+    - *Also found:* first with inland edges, the plate's rebound lifted
+      the edges and so the whole region. The range ended as a plateau
+      6.6 km up with no relief. A range draining to the sea needs the sea
+      at its edges, as it now has.
   - **C2. Canyons in a layered plateau (the Grand Canyon).** A big river
     from beyond the map crosses flat-lying hard and soft beds as its base
     level falls.
@@ -1316,6 +1358,15 @@ Agreed to come after the numbered slices.
 
 ## Known limitations
 
+- The old range (scenarios pass, C1). Two settings are calibrated to the
+  Smokies as they are now, the rock's erodibility and how much rock the
+  orogeny raised, so today's numbers are fitted, not predicted. Its
+  history decays too steeply: erosion in the Mesozoic two to three times
+  the 20 to 30 m/Myr measured. The real range kept wearing at a steady
+  rate, which a single orogeny cannot give. The Miocene rejuvenation of its
+  relief (Gallen et al. 2013), or erosion thresholds with stochastic floods
+  (Baldwin et al. 2003), might. Nothing but erosion limits how high a range
+  grows: the orogeny's peaks reach 10 km.
 - The Drakensberg (refinement pass). The model can make it only as far as
   its own processes go. Missing, and so not matched:
   - *At least 4.5 km off the coast, and a wall at a divide 200 km inland.*

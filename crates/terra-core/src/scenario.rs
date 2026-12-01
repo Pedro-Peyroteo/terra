@@ -22,6 +22,9 @@ pub enum Scenario {
     GlaciatedRange,
     /// A uniformly uplifting block of uniform rock: the textbook test case.
     UpliftingBlock,
+    /// A range raised fast and then left to wear down for 260 million years,
+    /// held up only by rebound: the southern Appalachians.
+    OldRange,
     /// The flood basalt to escarpment story laid out like the KwaZulu-Natal
     /// margin, for comparing with the Drakensberg: a long strip from the
     /// interior to the rift, the divide the escarpment grows from standing
@@ -31,13 +34,14 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 6] = [
+    pub const ALL: [Scenario; 7] = [
         Scenario::Escarpment,
         Scenario::LavaPlateau,
         Scenario::BasaltToEscarpment,
         Scenario::MountainBelt,
         Scenario::GlaciatedRange,
         Scenario::UpliftingBlock,
+        Scenario::OldRange,
     ];
 
     pub fn name(self) -> &'static str {
@@ -49,6 +53,7 @@ impl Scenario {
             Scenario::GlaciatedRange => "Glaciated range",
             Scenario::UpliftingBlock => "Uplifting block",
             Scenario::DrakensbergMargin => "Drakensberg margin",
+            Scenario::OldRange => "Old range",
         }
     }
 
@@ -87,6 +92,14 @@ impl Scenario {
                 "Uniform rock, uniform uplift, sea on all sides. Relief grows until \
                  erosion balances uplift everywhere."
             }
+            Scenario::OldRange => {
+                "A belt of crystalline rock is thrust up for 70 million years, and \
+                 then the uplift stops and the range is left to wear down for 260 \
+                 million more, held up only as the plate rebounds under it: the \
+                 southern Appalachians, from the Alleghanian orogeny to the Great \
+                 Smoky Mountains of today. Model time 0 stands for 330 million years \
+                 ago."
+            }
             Scenario::DrakensbergMargin => {
                 "Flood basalt to escarpment, laid out like the KwaZulu-Natal margin: \
                  as the margin rifts, the land bends down toward it over 200 km, so \
@@ -107,6 +120,7 @@ impl Scenario {
             Scenario::GlaciatedRange => glaciated_range(nx, ny, seed),
             Scenario::UpliftingBlock => uplifting_block(nx, ny, seed),
             Scenario::DrakensbergMargin => drakensberg_margin(nx, ny, seed, MONOCLINE_DROP),
+            Scenario::OldRange => old_range(nx, ny, seed),
         }
     }
 }
@@ -834,6 +848,86 @@ fn mountain_belt(nx: usize, ny: usize, seed: u64) -> Model {
         texture_scale: TEXTURE_SCALE,
         texture_seed: seed,
         // Sediment offshore (accuracy pass A2).
+        marine_diffusivity: MARINE_DIFFUSIVITY,
+        wave_depth: WAVE_DEPTH,
+        ..Params::default()
+    };
+    Model::new(grid, z, base, uplift, strat, params)
+}
+
+/// The old range's rock, the crystalline rocks of the Blue Ridge, and its
+/// erodibility. Nothing published ties this model's erodibility to them.
+/// With the orogeny's uplift (0.18 mm/yr), it is one of the scenario's two
+/// calibrated settings: together they give the Great Smoky Mountains as they
+/// are now, 2.1 km high with 1.6 km of relief, wearing down 27 m/Myr
+/// (scenarios pass, C1). What was not fitted is checked: erosion even across
+/// the range, and fast while it was built.
+const OLD_RANGE_ROCK: f64 = 0.3e-3;
+
+/// The southern Appalachians, from the Alleghanian orogeny to today: a belt
+/// of crystalline rock thrust up, then left to wear down, on a strong plate.
+/// * Uplift from 330 to 260 Ma (model time 0 to 70 Myr), the Alleghanian
+///   orogeny, up to 0.18 mm/yr on the belt's axis: zircon fission-track ages
+///   of about 280 to 305 Ma record rapid unroofing as the Blue Ridge's thrust
+///   sheets were stacked, and unroofing ran at 100 m/Myr or more (Matmon et
+///   al. 2003). How much rock it raised sets how fast the range still wears
+///   today (scenarios pass, C1).
+/// * A plate 50 km thick: 40 to 70 km beneath the southern Appalachians
+///   (Stewart & Watts 1997), 51 km on average (Armstrong & Watts 2001).
+/// * Rain 1.5 m/yr, about the Great Smoky Mountains' average (1.4 m/yr in
+///   the valleys to 2.1 m/yr on Clingmans Dome; the rise with height is left
+///   out).
+/// * The map's edges are the sea, where the range's rivers end. (As inland
+///   edges they would float up with the plate's rebound, and the whole
+///   region with them.)
+/// * Creep at the effective value fitted for 400 m cells (V5): the Smokies'
+///   slopes are soil-mantled.
+fn old_range(nx: usize, ny: usize, seed: u64) -> Model {
+    let grid = Grid::new(nx, ny, 400.0);
+    let (_, height) = grid.extent();
+    let n = grid.len();
+
+    let mut z = vec![0.0; n];
+    let mut base = vec![false; n];
+    let mut uplift = vec![0.0; n];
+    for y in 0..ny {
+        for x in 0..nx {
+            let i = grid.idx(x, y);
+            if y == 0 || y == ny - 1 {
+                base[i] = true;
+                continue;
+            }
+            z[i] = 1.0 + 5.0 * noise::white(x, y, seed);
+            // A belt along the map's middle, varying gently along strike,
+            // with lowland forelands on both sides.
+            let across = (y as f64 * grid.dx - 0.5 * height) / (0.12 * height);
+            let along = 1.0 + 0.25 * noise::fbm(x as f64 / 96.0, 0.5, 3, seed ^ 0x51);
+            let bell = (-0.5 * across * across).exp();
+            uplift[i] = if bell > 0.02 { bell * along } else { 0.0 };
+        }
+    }
+    let strat = Stratigraphy::new(
+        vec![Material::new("Crystalline rock", OLD_RANGE_ROCK, color::CORE).with_density(density::CRYSTALLINE)],
+        vec![Layer { material: 0, base: 0.0 }],
+    );
+
+    let params = Params {
+        dt: 50_000.0,
+        diffusivity: KAROO_CREEP,
+        uplift_rate: 0.18e-3,
+        uplift_end: 70.0e6,
+        isostasy: 2700.0 / 3300.0,
+        elastic_thickness: 50_000.0,
+        deposition: 1.0,
+        multiple_flow: true,
+        flow_exponent: 1.0,
+        precipitation: 1.5,
+        // Hillslopes and rock texture (accuracy pass, A1).
+        channel_area: CHANNEL_AREA,
+        critical_slope: CRITICAL_SLOPE,
+        texture_strength: TEXTURE_STRENGTH,
+        texture_scale: TEXTURE_SCALE,
+        texture_seed: seed,
         marine_diffusivity: MARINE_DIFFUSIVITY,
         wave_depth: WAVE_DEPTH,
         ..Params::default()

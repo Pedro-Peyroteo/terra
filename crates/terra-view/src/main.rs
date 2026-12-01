@@ -40,7 +40,8 @@ fn parse_scenario(name: &str) -> Scenario {
         "belt" => Scenario::MountainBelt,
         "ice" => Scenario::GlaciatedRange,
         "block" => Scenario::UpliftingBlock,
-        other => panic!("unknown scenario {other:?}: use escarpment, lava, margin, belt, ice or block"),
+        "old" => Scenario::OldRange,
+        other => panic!("unknown scenario {other:?}: use escarpment, lava, margin, belt, ice, block or old"),
     }
 }
 
@@ -50,6 +51,7 @@ fn default_stop(scenario: Scenario) -> f64 {
         Scenario::Escarpment => 150.0,
         Scenario::LavaPlateau => 40.0,
         Scenario::BasaltToEscarpment | Scenario::DrakensbergMargin => 183.0,
+        Scenario::OldRange => 330.0,
         Scenario::MountainBelt => 30.0,
         Scenario::GlaciatedRange => 10.0,
         Scenario::UpliftingBlock => 20.0,
@@ -210,6 +212,18 @@ impl Panel {
         let mut uplift_mm = p.uplift_rate * 1000.0;
         changed |= slider(ui, &mut uplift_mm, 0.0..=2.0, false, "Uplift (mm/yr)");
         p.uplift_rate = uplift_mm / 1000.0;
+        if p.uplift_rate > 0.0 {
+            let mut stops = p.uplift_end.is_finite();
+            if ui.checkbox(&mut stops, "Uplift stops").changed() {
+                p.uplift_end = if stops { self.time.max(p.dt) } else { f64::INFINITY };
+                changed = true;
+            }
+            if stops {
+                let mut end = p.uplift_end / 1.0e6;
+                changed |= slider(ui, &mut end, 0.0..=400.0, false, "Uplift stops at (Myr)");
+                p.uplift_end = end * 1.0e6;
+            }
+        }
 
         changed |= slider(ui, &mut p.k_scale, 0.1..=10.0, true, "Erodibility x");
         changed |= slider(ui, &mut p.runoff, 0.1..=10.0, true, "Runoff x");
