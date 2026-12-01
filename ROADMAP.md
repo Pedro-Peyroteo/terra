@@ -1123,16 +1123,80 @@ Agreed to come after the numbered slices.
       why it moved.
     - The old 205 km margin's numbers are kept beside the new ones.
 
-- **Scenarios pass.** More starting points, each with its settings taken
-  from published values (uplift rates, rock types, climate) and cited in
-  the scenario. Candidates, some needing accuracy-pass work first:
-  - an old range wearing down after uplift stops (Appalachian-style);
-  - a layered plateau cut by a river whose base level falls (Colorado
-    Plateau-style canyons);
-  - a fast collisional range with a strong rain shadow (Himalaya-style);
-  - a rift with tilted fault blocks and basins (needs A3);
-  - a volcanic island on a sinking plate (needs A2 and A3);
-  - a glaciated fjord coast (better after A5).
+- **Scenarios pass** (planned; for review). More starting points, each with
+  its settings taken from published values (uplift rates, rock types,
+  climate) and cited in the scenario. Each is built with what the model
+  has, plus at most one small feature it lacks, and checked against one or
+  two published numbers. Whatever a scenario needs that the model does not
+  have goes to Known limitations, not into a forced fit.
+
+  The candidates, in a suggested order:
+  - **C1. An old range wearing down (the Great Smoky Mountains).** A belt
+    raised fast, then left for about 250 Myr after its uplift stops, held
+    up only by isostatic rebound.
+    - *Published:* cosmogenic nuclides give spatially uniform erosion of
+      25 to 30 m/Myr today, about 30 m/Myr through the Mesozoic and
+      Cenozoic, and at least 100 m/Myr while the range was being built in
+      the Paleozoic; the range survived because erosion slowed once the
+      uplift ended (Matmon et al. 2003). Crystalline rock, so no folds are
+      needed.
+    - *Needs:* uplift that stops at a set time (today it runs for ever).
+    - *Checked:* erosion now 25 to 30 m/Myr, even across the range; relief
+      still standing.
+  - **C2. Canyons in a layered plateau (the Grand Canyon).** A big river
+    from beyond the map crosses flat-lying hard and soft beds as its base
+    level falls.
+    - *Published:* the river was integrated through the canyon about 5 to
+      6 Ma (debated); long-term incision about 160 m/Myr in the east and
+      101 m/Myr in the west, steady over millions of years (Crow et al.
+      2014); the canyon's beds and their thicknesses are well documented
+      (to be cited per bed).
+    - *Needs:* a river entering from beyond the map, with the water and
+      sediment of its catchment. The Drakensberg pass found the same gap
+      (the Senqu); this would let any scenario have one.
+    - *Checked:* incision rate; depth about 1.5 km; cliffs in the hard
+      beds and slopes in the soft.
+  - **C3. A Himalayan front under the monsoon.** A range rising fastest
+    over a deep thrust ramp, with moist air from the south and a high, dry
+    plateau behind.
+    - *Published:* rivers cut up to 10 to 15 mm/yr at the frontal thrust,
+      and rock uplift is high over the ramp beneath the High Himalaya, with
+      a strong north-south gradient (Lavé & Avouac 2001); rain is strongly
+      orographic (Bookhagen & Burbank 2010; the bands to be looked up).
+    - *Needs:* nothing new: an uplift pattern, the rain shadow, glaciers.
+    - *Checked:* where the rain falls against where the rock rises;
+      erosion following uplift rather than rain.
+  - **C4. Tilted fault blocks and closed basins (the Basin and Range).**
+    Ranges and basins in alternation, an arid climate, basins filling with
+    their own sediment and lakes.
+    - *Published:* range relief about 1.5 km, ranges about 30 km apart,
+      20 to 25 basin-range pairs across 750 km at 40°N; fault slip about
+      0.2 to 0.3 mm/yr over the long term, in pulses of 1 to 2 mm/yr
+      (Pérouse & Wernicke); rainfall to be looked up.
+    - *Needs:* nothing new: the rift's kinematic faults (A3), lakes.
+    - *Checked:* relief and spacing; basins filling.
+  - **C5. A volcanic island in the trade winds (Kaua'i).** A shield of
+    about 4 Myr, built at the start, eroded under rain from 0.5 m/yr on its
+    lee shores to 9.5 m/yr near its summit.
+    - *Published:* million-year erosion of 8 to 335 t/km²/yr, rising with
+      the rain (Ferrier et al. 2013); the island's subsidence to be looked
+      up.
+    - *Needs:* nothing new to start from a built shield. Missing, and to
+      be recorded: lava erupting below sea level, and waves cutting cliffs
+      (the Na Pali coast).
+    - *Checked:* erosion against rain across the island.
+  - *Later:* a glaciated fjord coast, after V6 has calibrated the
+    glaciated range and the glacial pits at the map's edge are understood.
+
+  *Review.*
+  - Each scenario must run on the viewer's square maps and in the 64-cell
+    tests, as all those in `Scenario::ALL` do.
+  - The checks use `measure` and, where a published rate is over time, a
+    short comparison like `compare`'s. They are checks, not fits: a miss is
+    recorded with what would be needed to close it.
+  - C1 and C2 each add one model feature; C3, C4 and C5 add none. Any can
+    be dropped or reordered.
+
 - **Feature pass: customisable starting conditions.** Choose the starting
   surface, rock layers, map edges, fissures and timings in the viewer rather
   than only picking a built-in scenario. Also choose the map's size and its
