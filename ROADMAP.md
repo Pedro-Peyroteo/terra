@@ -1330,13 +1330,22 @@ Agreed to come after the numbered slices.
     fixed edge, where there may be no lip to climb (what limits
     overdeepening, A5); and soft shelf sediment.
   - Seen during the speed pass; there before it.
+- Erosion thresholds with stochastic floods on the old range (C1; to try
+  later). C1 wears down two to three times too fast through the Mesozoic.
+  Thresholds, which Baldwin et al. (2003) proposed for why old ranges last,
+  would slow erosion as relief falls and so flatten the decay. The model
+  has them (slice 6b, off by default), but the threshold has no published
+  value in the model's units, so it would be a third calibrated setting.
 - Speed, after the speed pass: a multigrid preconditioner for the sea
   floor, leaner sea-floor data (each link stored once), and faster flow
-  routing. See the speed pass for what each might give.
+  routing. See the speed pass for what each might give. The sea floor's
+  four threads were chosen on the laptop. On the workstation (Intel
+  i7-14700K, DDR5), measure them again.
 - Computing on the GPU (asked about after the speed pass; not planned
   yet). The laptop has an NVIDIA RTX 3060 Laptop GPU beside its integrated
   Radeon, with up to 336 GB/s of memory bandwidth, six to seven times its
-  main memory's.
+  main memory's. The workstation has an RTX 4070 Ti Super: 16 GB and
+  about 672 GB/s.
   - *Where it would help:* the sea floor's solve, which memory holds back
     (200 ms of the margin's 369 at 512 x 512), perhaps several times over.
     Flexure and the rain, solved by FFT, would gain less. The margin at
